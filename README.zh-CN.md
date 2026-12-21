@@ -20,6 +20,7 @@
 </p>
 
 > [!NOTE]
+> 本仓库（[`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)）是 [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio) 的二开分支，从 commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8)（`v2.7.1`，2026-12-19，`release: merge dev for v2.7.1`）开始独立开发，并计划持续跟进合并上游更新。
 > `Claude Studio`（`agy-claude-studio`）基于 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) `v2.1.0` 独立演进，通过 Antigravity 内置 **Chrome DevTools Protocol (CDP)** 在内存中无损动态注入——**不修改宿主安装文件、不向模型发送额外上下文**，所有功能均可单独关闭，随时一键还原原生界面。
 
 <p align="center">
@@ -80,7 +81,7 @@ flowchart LR
 | 主题与质感 | 5 套对称显式浅色/深色配色（Claude 暖灰、黑曜石、跟随宿主）、侧边栏半透明毛玻璃与壁纸透底（`0%–100%`）、极简输入框、丝滑光标、首页热力图与字符波纹海 |
 | 三栏控制室 | 窗口最右侧独立三栏常驻侧栏（打开浏览器预览、文件或终端时不遮挡，全屏看图零帧让位），含「对话 / 工具 / 设置」3 页与顶栏一键原地升级；支持把任意 UI 插件钉选至对话顶栏 |
 | 模型与交互 | Gemini 4 元素周期表模型选择器（支持 AI Studio 同步）、编排模式快捷开关、双风格 60fps 思考强度滑块、`/compact` 5 套预设与 `/btw` 无感令牌切换 |
-| 对话与步骤流 | 消息级会话分支（Fork）与侧栏分支标记、消息流步骤卡片与「已运行」折叠头统计摘要、对话本地文件链接右键菜单（打开 / 资源管理器定位 / 复制路径） |
+| 对话与步骤流 | 消息级会话分支（Fork）与侧栏分支标记、消息流步骤卡片与「已运行」折叠头统计摘要、对话本地文件链接右键菜单（打开 / 资源管理器定位 / 复制路径）、右侧子代理进度浮卡（标注所属会话，完成后自动收起） |
 | 配额与上下文 | 5h / 7d 双窗口同心圆环与互补双环指示器、被动读取本地配额缓存、额度耗尽后自动退避重试与统一限额卡片 |
 | 本地化与翻译 | 5 语种全局界面汉化（`zh-CN` / `en` 内置，`zh-TW` / `yue` / `ja` 按需校验下载）、思考摘要三态翻译（Google AI Studio 或自定义 OpenAI 兼容端点）、插件市场与技能页按需翻译胶囊 |
 | 工具与推送 | 本地 Node / Python / Shell 脚本工具箱（内置 Antigravity 更新日志抓取与翻译）、8 渠道长任务手机推送（Server酱 / Bark / ntfy / 飞书 / 钉钉 / 企微 / Telegram / Webhook） |
@@ -105,19 +106,19 @@ flowchart LR
 在任意 Antigravity 对话中发送：
 
 ```text
-帮我安装这个 Antigravity 插件：https://github.com/eosglyph/agy-claude-studio
+帮我安装这个 Antigravity 插件：https://github.com/rakidaroney/agy-claude-studio
 ```
 
 安装启用后，可直接对 Gemini 说「带我 30 秒完成 Claude Studio 初始配置」「帮我配置手机推送提醒」或「帮我诊断 Claude Studio」唤起内置技能。
 
 ### Windows 一键安装器（推荐 Windows）
 
-在 [GitHub Releases](https://github.com/eosglyph/agy-claude-studio/releases) 下载 `Claude-Studio-v<version>-Windows-x64.exe` 双击运行：自动部署并启用原生插件、清理旧版遗留守护、生成带 `--remote-debugging-port=0` 的快捷方式，并支持在 Windows「设置 → 应用」干净卸载。
+在 [GitHub Releases](https://github.com/rakidaroney/agy-claude-studio/releases) 下载 `Claude-Studio-v<version>-Windows-x64.exe` 双击运行：自动部署并启用原生插件、清理旧版遗留守护、生成带 `--remote-debugging-port=0` 的快捷方式，并支持在 Windows「设置 → 应用」干净卸载。
 
 ### macOS / Linux 一键脚本
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/install.sh | bash
 ```
 
 自动下载并校验 `SHA256SUMS.txt`、无损保留 `plugin_data` 个人配置并启用插件；支持 `--status`、`--uninstall` 与 `--zip <本地包>`。
@@ -152,6 +153,7 @@ curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/ins
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | 右下角双窗口配额/上下文圆环与宿主原生圆环互补策略 |
 | `thoughtTranslate` | `true` | 可展开的思考摘要按需翻译，默认点击触发 |
 | `quotaAutoRetry` | `true` | 配额耗尽自动退避重试与统一限额卡片 |
+| `subagentCards` | `true` | 拉起子代理时在主界面右侧显示进度浮卡，标注所属会话并在完成后自动收起 |
 
 如果看不到可展开的思考摘要，可在 Antigravity 的**设置 → 外观 → 对话**中选择**详细**（Detailed）。使用本地模型时，在 Studio 的思考翻译设置中选择「OpenAI 兼容」，填入端点和模型名称；服务不需要认证时，API Key 留空即可。
 
@@ -183,6 +185,7 @@ npm run build:installer  # 构建 Windows 单文件安装器
 
 本项目基于 [MIT License](LICENSE) 开源，感谢以下开源项目与社区贡献者：
 
+- **上游仓库**：[eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio)（MIT，本二开分支的来源）
 - **上游原版仓库**：[0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style)（MIT）
 - **设计灵感与早期参考**：[Nwflower/dsh-claude-style](https://github.com/Nwflower/dsh-claude-style)、[SeredenFei/agy-claude-style](https://github.com/SeredenFei/agy-claude-style)、[Gruu6y/agy-claude-style](https://github.com/Gruu6y/agy-claude-style)、[MCRYII/antigravity-custom-themes](https://github.com/MCRYII/antigravity-custom-themes)、[Microqian2th/dsh-codex-effort-slider](https://github.com/Microqian2th/dsh-codex-effort-slider)
 - **推荐搭档插件**：[yuhuan-dev/antigravity-usage-monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor)（GPLv3，独立解耦安装）

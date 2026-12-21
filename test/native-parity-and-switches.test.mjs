@@ -64,6 +64,7 @@ const ALL_OFF_CONFIG = {
   compactChatLayout: false,
   windowUnreadBadge: false,
   conversationFork: false,
+  subagentCards: false,
   smartRenameMenu: false,
   thoughtTranslate: false,
   thoughtAutoTranslate: false,
@@ -511,6 +512,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     assert.ok(Object.values(api.TEXTS[lang].subCluster.smartRename).every(Boolean));
     assert.ok(items?.workedForSummary?.[0] && items?.workedForSummary?.[1], `${lang} must define workedForSummary`);
     assert.ok(items?.conversationFork?.[0] && items?.conversationFork?.[1], `${lang} must define conversationFork`);
+    assert.ok(items?.subagentCards?.[0] && items?.subagentCards?.[1], `${lang} must define subagentCards`);
     assert.ok(items?.contextMenus?.[0] && items?.contextMenus?.[1], `${lang} must define contextMenus`);
     for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
       assert.ok(items?.[ctxKey]?.[0] && items?.[ctxKey]?.[1], `${lang} must keep ${ctxKey} item metadata for toast labels`);
@@ -576,6 +578,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'pluginCardContextMenu',
     'fileTreeContextMenu',
     'windowUnreadBadge',
+    'subagentCards',
     'conversationFork',
     'quotaAutoRetry',
     'compactEnhance',
@@ -664,26 +667,26 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/11 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/12 on');
   const noRenamePreference = { ...ALL_OFF_CONFIG };
   delete noRenamePreference.smartRenameMenu;
-  assert.equal(api.getGroupBadgeInfo('efficiency', noRenamePreference, t, false).text, '1/11 on');
-  assert.equal(api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, smartRenameMenu: true }, t, false).text, '1/11 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', noRenamePreference, t, false).text, '1/12 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, smartRenameMenu: true }, t, false).text, '1/12 on');
   api.smartRenameState.autoMode = 'turn1';
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '1/11 on');
-  assert.equal(api.getGroupBadgeInfo('efficiency', noRenamePreference, t, false).text, '1/11 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '1/12 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', noRenamePreference, t, false).text, '1/12 on');
   api.smartRenameState.autoMode = 'off';
   for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
     assert.equal(
       api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, [ctxKey]: true }, t, false).text,
-      '1/11 on',
+      '1/12 on',
       `single enabled ${ctxKey} counts as 1 composite context menu item`,
     );
     const omitted = { ...ALL_OFF_CONFIG };
     delete omitted[ctxKey];
     assert.equal(
       api.getGroupBadgeInfo('efficiency', omitted, t, false).text,
-      '1/11 on',
+      '1/12 on',
       `omitted ${ctxKey} defaults ON and counts as 1 composite item`,
     );
   }
@@ -695,7 +698,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
       pluginCardContextMenu: true,
       fileTreeContextMenu: true,
     }, t, false).text,
-    '1/11 on',
+    '1/12 on',
     'all 4 enabled context menus count as 1 composite item',
   );
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
@@ -943,7 +946,7 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    for (const singleSwitch of [{ compactChatLayout: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { imageContextMenu: true }, { pluginCardContextMenu: true }, { fileTreeContextMenu: true }, { conversationFork: true }, { smartRenameMenu: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
+    for (const singleSwitch of [{ compactChatLayout: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { imageContextMenu: true }, { pluginCardContextMenu: true }, { fileTreeContextMenu: true }, { conversationFork: true }, { subagentCards: true }, { smartRenameMenu: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
       { sidebarPolish: true }, { sidebarEmptyCollapse: true }, { sidebarExtensionsSection: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();

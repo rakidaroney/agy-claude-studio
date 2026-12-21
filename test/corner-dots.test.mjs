@@ -692,6 +692,7 @@ test('config schema, dormancy, byte budget, isOwnPluginNode, and CSS gates for w
     pluginCardContextMenu: false,
     fileTreeContextMenu: false,
     conversationFork: false,
+    subagentCards: false,
     toolbarPluginPin: false,
     geminiLoader: false,
     quotaAutoRetry: false,

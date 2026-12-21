@@ -60,6 +60,7 @@
   "compactChatLayout": false,
   "windowUnreadBadge": false,
   "conversationFork": true,
+  "subagentCards": true,
   "thoughtTranslate": true,
   "thoughtAutoTranslate": false,
   "thoughtAutoExpand": true,

@@ -82,6 +82,7 @@ Each run sends a short conversation digest and title instructions to Hydrogen (`
 | `workedForSummary` | `boolean` | `true` | 原生「已运行」折叠头右侧显示进度/工具/思考统计摘要 / Summary counts beside collapsed Worked-for header |
 | `smartRenameMenu` | `boolean` | `true` | 在侧栏对话菜单显示 AI 重命名 / Show AI Rename in sidebar conversation menus |
 | `conversationFork` | `boolean` | `true` | 消息级会话分支按钮与侧栏分支标记（宿主原生启用时自动退让） / Message-level conversation forking & badges |
+| `subagentCards` | `boolean` | `true` | 拉起子代理时在主界面右侧显示进度浮卡，标注所属会话并在完成后自动收起 / Right-side subagent progress cards labeled with their parent chat until finished |
 | `periodicSelector` | `boolean` | `true` | Gemini 4 元素周期表模型选择器 / Gemini 4 Periodic Table model picker |
 | `orchestratorSwitch` | `boolean` | `true` | 底栏编排模式（Orchestrator）快捷开关 / Composer Orchestrator quick switch |
 | `orchestratorCompactIcon` | `boolean` | `false` | *(需开启编排开关与 Claude 风格输入框)* 底栏折叠编排前缀文字并显示线性轨道图标 / Compact Orchestrator label with orbit icon (requires Orchestrator switch & Claude Composer Style) |

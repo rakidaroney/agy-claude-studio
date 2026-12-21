@@ -174,7 +174,7 @@
         };
         const merged = { ...saved };
         // An added default must not wake a previously dormant renderer-local profile.
-        const added = ['smartRenameMenu', 'workingDots'].filter(
+        const added = ['smartRenameMenu', 'workingDots', 'subagentCards'].filter(
           key => prevBase[key] === undefined && saved[key] === undefined
         );
         if (added.length) {
@@ -224,7 +224,7 @@
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
-        'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
+        'conversationFork', 'subagentCards', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
         'thoughtTranslate', 'workingDots'].every(key => cfg[key] === false);
   }
 
@@ -257,7 +257,7 @@
       data-ag-cs-quota-title data-ag-cs-quota-trim-turn data-ag-cs-quota-typea-hidden data-ag-cs-quota-unwrap
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-tree-row data-ag-cs-project-active data-ag-cs-empty-project data-ag-cs-empty-placeholder
-      data-ag-cs-smart-rename-current data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
+      data-ag-cs-smart-rename-current data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon data-ag-cs-subagent-dock
       data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-compact-plan-src data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
       data-ag-cs-working-dots data-ag-cs-working-dots-host data-ag-cs-working-dots-native-icon
@@ -318,7 +318,7 @@
       .ag-cs-quota-chat-card, #ag-cs-settings-sec, #ag-cs-theme-selector, #ag-cs-theme-dropdown,
       .ag-th-top-bar, .ag-th-bottom-bar, .ag-th-rim-progress, .ag-th-footer-chip, .ag-th-popover,
       .ag-th-turn-bar, .ag-th-reopen-pill, .ag-cs-home-panel, .ag-cs-page-translate-btn, .ag-cs-file-menu,
-      .ag-cs-file-toast, .ag-cs-branch-recovery, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-smart-rename-item, .ag-cs-smart-rename-toast, .ag-cs-script-chat-card, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
+      .ag-cs-file-toast, .ag-cs-branch-recovery, .ag-cs-branch-edit, .ag-cs-fork-btn, .ag-cs-fork-toast, .ag-cs-smart-rename-item, .ag-cs-smart-rename-toast, .ag-cs-script-chat-card, .ag-cs-subagent-dock, #ag-cs-periodic-dynamic, #ag-cs-periodic-dynamic-css
     `);
     nodes.forEach(el => el.remove());
     const shadow = document.getElementById?.('ag-usage-monitor-capsule')?.shadowRoot;
@@ -566,6 +566,7 @@
     clearFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, syncSmartRenameMenu, teardownSmartRename, closeScriptOutputCard, showScriptOutputInChat,
+    syncSubagentCards, positionSubagentDock, teardownSubagentCards, getSubagentCardsState,
   } = runtime;
 
   function ensureSettingsSection() {
@@ -813,6 +814,7 @@
     syncConversationForkButtons();
     syncSmartRenameMenu();
     syncForkedSidebarRows();
+    syncSubagentCards();
     syncLeftSidebar();
     ensureSettingsSection();
   }
@@ -891,6 +893,7 @@
         }, 0);
       }
     }
+    if (cfg.subagentCards !== false) syncSubagentCards();
     scheduleSync();
   }
 
@@ -1317,6 +1320,7 @@
       }
     }
     syncPinnedStudioDock();
+    positionSubagentDock();
     if (runtime.titleBarResizeTimer) clearTimeout(runtime.titleBarResizeTimer);
     runtime.titleBarResizeTimer = setTimeout(() => {
       runtime.titleBarResizeTimer = null;
@@ -1541,6 +1545,7 @@
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
+        positionSubagentDock();
       });
     } else {
       dockSyncIsRaf = false;
@@ -1550,6 +1555,7 @@
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
+        positionSubagentDock();
       }, 50);
     }
   }
@@ -1896,6 +1902,7 @@
       if (home && cfg.homeLayout === 'studio') {
         refreshUsageRollup(false);
       }
+      if (cfg.subagentCards !== false) syncSubagentCards();
       if (home || hasMountedWorkingDots() || document.querySelector('[data-testid="conversation-view"], [data-testid="side-question-tab-content"], [data-testid="side-question-tab-conversation"], [data-testid="subagent-tab-conversation"], [data-testid="agent-input-box"]')) {
         scheduleSync();
       } else {
@@ -2055,6 +2062,7 @@
       return openSideQuestion(opts);
     },
     getState() {
+      const subagentCards = getSubagentCardsState();
       return {
         cfg: { ...cfg },
         usageRecordsCount: usageRecords.size,
@@ -2075,6 +2083,8 @@
         quotaSource: runtime.quotaCacheSource,
         quotaUpdatedAt: runtime.quotaCacheUpdatedAt,
         quotaManualCooldownMs: getQuotaManualCooldown().remainingMs,
+        hasSubagentCards: Boolean(subagentCards.mounted),
+        subagentCardCount: subagentCards.count,
       };
     },
   };
@@ -2106,6 +2116,9 @@
     if (cfg.conversationFork === false && typeof teardownConversationFork === 'function') {
       teardownConversationFork();
     }
+    if (cfg.subagentCards === false && typeof teardownSubagentCards === 'function') {
+      teardownSubagentCards();
+    }
     if (cfg.smartRenameMenu === false && typeof teardownSmartRename === 'function') {
       teardownSmartRename();
     }
@@ -2132,6 +2145,7 @@
       closeFileLinkMenu,
       clearFileLinkToast,
       teardownConversationFork,
+      teardownSubagentCards,
       teardownSmartRename,
       closeScriptOutputCard,
       teardownSmoothCarets,

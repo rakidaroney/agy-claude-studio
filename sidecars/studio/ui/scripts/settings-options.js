@@ -193,6 +193,7 @@
           cfg.compactChatLayout === true,
           cfg.windowUnreadBadge === true,
           cfg.conversationFork !== false,
+          cfg.subagentCards !== false,
           cfg.quotaAutoRetry !== false,
           cfg.compactEnhance !== false,
           ...(hasSmartRenameControls() ? [cfg.smartRenameMenu !== false || smartRenameState.autoMode !== 'off'] : []),

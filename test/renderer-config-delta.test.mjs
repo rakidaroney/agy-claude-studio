@@ -46,6 +46,7 @@ const ALL_OFF_CONFIG = Object.freeze({
   compactChatLayout: false,
   windowUnreadBadge: false,
   conversationFork: false,
+  subagentCards: false,
   toolbarPluginPin: false,
   geminiLoader: false,
   quotaAutoRetry: false,
@@ -1313,7 +1314,7 @@ test('D31–D40: 3-way localStorage merge, NON_LOCAL_SETTINGS isolation, resilie
       for (const k of keys) delete copy[k];
       return copy;
     };
-    for (const missingKeys of [['smartRenameMenu'], ['workingDots'], ['smartRenameMenu', 'workingDots']]) {
+    for (const missingKeys of [['smartRenameMenu'], ['workingDots'], ['subagentCards'], ['smartRenameMenu', 'workingDots']]) {
       const legacyAllOff = omitKeys(ALL_OFF_CONFIG, missingKeys);
       const legacyBase = omitKeys(cdp.RENDERER_DEFAULTS, missingKeys);
 

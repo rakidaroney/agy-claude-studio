@@ -201,6 +201,7 @@ const DEFAULT_CONFIG = {
   compactChatLayout: false,
   windowUnreadBadge: false,
   conversationFork: true,
+  subagentCards: true,
   thoughtTranslate: true,
   thoughtAutoTranslate: false,
   thoughtAutoExpand: true,
@@ -274,6 +275,7 @@ const CONFIG_VALIDATORS = {
   compactChatLayout: 'boolean',
   windowUnreadBadge: 'boolean',
   conversationFork: 'boolean',
+  subagentCards: 'boolean',
   thoughtTranslate: 'boolean',
   thoughtAutoTranslate: 'boolean',
   thoughtAutoExpand: 'boolean',
@@ -385,7 +387,7 @@ function isAllFeaturesDisabled(cfg) {
     ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
       'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
       'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
-      'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
+      'conversationFork', 'subagentCards', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
       'thoughtTranslate', 'workingDots'].every(key => cfg[key] === false);
 }
 
@@ -473,6 +475,7 @@ function sanitizeConfig(raw) {
   const dormantDefaults = {};
   if (raw.smartRenameMenu === undefined) dormantDefaults.smartRenameMenu = false;
   if (raw.workingDots === undefined) dormantDefaults.workingDots = false;
+  if (raw.subagentCards === undefined) dormantDefaults.subagentCards = false;
   if (Object.keys(dormantDefaults).length > 0 && isAllFeaturesDisabled({ ...out, ...dormantDefaults })) {
     Object.assign(out, dormantDefaults);
   }
@@ -533,6 +536,7 @@ function upgradePersistedConfig(raw) {
   let migrated =
     (raw?.smartRenameMenu === undefined && config.smartRenameMenu === false) ||
     (raw?.workingDots === undefined && config.workingDots === false) ||
+    (raw?.subagentCards === undefined && config.subagentCards === false) ||
     (raw?.turnBadgeHeatBar === undefined && config.turnBadgeHeatBar === true);
   if (prevSchema < 2) {
     // Schema v2: independent 3-column Claude Studio dock no longer blocks browser/files/terminal,
@@ -1910,6 +1914,7 @@ const STYLE_PARTS = [
   'styles/thought-translation.css',
   'styles/quota.css',
   'styles/stream-steps-and-fork.css',
+  'styles/subagent-cards.css',
 ];
 
 function readCss() {
@@ -1930,6 +1935,7 @@ const RUNTIME_PARTS = [
   'quota-retry-core.js',
   'stream-steps-core.js',
   'fork-core.js',
+  'subagent-cards-core.js',
   'runtime/theme.js',
   'runtime/host-and-home.js',
   'runtime/composer-hud.js',
@@ -1947,6 +1953,7 @@ const RUNTIME_PARTS = [
   'runtime/stream-steps.js',
   'runtime/chat-actions.js',
   'runtime/script-output.js',
+  'runtime/subagent-cards.js',
   'ui-runtime.js',
 ];
 
@@ -2405,6 +2412,7 @@ const REMOVE_EXPRESSION = `(() => {
   delete globalThis.__agCsQuotaRetryCore;
   delete globalThis.__agCsStreamStepsCore;
   delete globalThis.__agCsForkCore;
+  delete globalThis.__agCsSubagentCardsCore;
   delete globalThis.__agCsI18nCore;
   delete globalThis.__agCsSidecarCore;
   delete globalThis.__agCsLocales;

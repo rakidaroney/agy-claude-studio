@@ -20,6 +20,7 @@
 </p>
 
 > [!NOTE]
+> This repository ([`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)) is a fork of [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio), branched from commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8) (`v2.7.1`, 2026-12-19, `release: merge dev for v2.7.1`) and developed independently with plans to keep merging upstream updates.
 > `Claude Studio` (`agy-claude-studio`) evolved from [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) `v2.1.0`. It injects non-invasively in memory via Antigravity's built-in **Chrome DevTools Protocol (CDP)** — never patching host binaries, adding no extra prompt context, and allowing every tweak to be toggled off to restore the stock UI anytime.
 
 <p align="center">
@@ -79,7 +80,7 @@ See [Architecture & Module Map](docs/ARCHITECTURE.md) for the complete zero-buil
 | Themes & Glass | 5 symmetric explicit light/dark palettes (Claude Warm, Obsidian, Follow Host), translucent frosted sidebar with wallpaper passthrough (`0%–100%`), minimalist composer, smooth caret, and Studio home heatmap & ASCII ripple |
 | 3-Column Sidecar | Independent far-right persistent dock (coexists with browser previews, files, and terminals; yields with zero delay on full-screen media), `Chat / Tools / Settings` tabs, 1-click header upgrade, and titlebar pinning for any UI sidecar plugin |
 | Models & Effort | Gemini 4 Periodic Table model picker (with direct AI Studio sync), Orchestrator quick switch, dual-style 60fps effort sliders, 5 `/compact` presets, and in-place `/btw` token swaps |
-| Chat & Steps | Message-level conversation forking with sidebar lineage badges, stream step cards with collapsed Worked-for summary counts, and right-click menus on local file links (Open / Reveal in Folder / Copy Path) |
+| Chat & Steps | Message-level conversation forking with sidebar lineage badges, stream step cards with collapsed Worked-for summary counts, right-click menus on local file links (Open / Reveal in Folder / Copy Path), and right-side subagent progress cards labeled with their parent chat that auto-collapse on finish |
 | Quota & Context | 5h / 7d dual-window concentric quota rings paired with the native context ring, passive local quota caching, and automatic backoff retry on quota exhaustion |
 | Localization | 5-language UI localization (`en` & `zh-CN` bundled; `zh-TW`, `yue`, `ja` on demand with SHA-256 verification), thought-summary translation with Google AI Studio or a custom OpenAI-compatible endpoint, and on-demand translate pills for Marketplace & Skills |
 | Tools & Alerts | Local Node / Python / Shell script runner (pre-seeded with an Antigravity changelog fetcher), plus 8-channel local mobile push alerts (ServerChan, Bark, ntfy, Feishu, DingTalk, WeCom, Telegram, Webhook) |
@@ -104,19 +105,19 @@ Requirements: **Google Antigravity `2.33.1+`** (tested through `2.38.x`, launche
 Paste this into any Antigravity conversation:
 
 ```text
-Help me install this Antigravity plugin: https://github.com/eosglyph/agy-claude-studio
+Help me install this Antigravity plugin: https://github.com/rakidaroney/agy-claude-studio
 ```
 
 Once enabled, ask Gemini *"Walk me through 30s Claude Studio setup"*, *"Help me set up mobile push alerts"*, or *"Diagnose Claude Studio"* to run the built-in skills.
 
 ### Windows 1-Click Installer (Recommended for Windows)
 
-Download and run `Claude-Studio-v<version>-Windows-x64.exe` from [GitHub Releases](https://github.com/eosglyph/agy-claude-studio/releases). It installs and enables the native plugin, cleans up legacy watchers, creates shortcuts with `--remote-debugging-port=0`, and integrates cleanly with Windows Settings → Installed Apps.
+Download and run `Claude-Studio-v<version>-Windows-x64.exe` from [GitHub Releases](https://github.com/rakidaroney/agy-claude-studio/releases). It installs and enables the native plugin, cleans up legacy watchers, creates shortcuts with `--remote-debugging-port=0`, and integrates cleanly with Windows Settings → Installed Apps.
 
 ### macOS / Linux One-Line Script
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/install.sh | bash
 ```
 
 Downloads and verifies `SHA256SUMS.txt`, preserves `plugin_data` preferences, and enables the plugin automatically. Supports `--status`, `--uninstall`, and offline `--zip <path>`.
@@ -151,6 +152,7 @@ In Antigravity chat, type `@Claude Studio` (`@[plugin:agy-claude-studio]`) and d
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | Bottom-right 5h/7d quota or context ring and native context ring pairing |
 | `thoughtTranslate` | `true` | On-demand translation of expandable thought summaries |
 | `quotaAutoRetry` | `true` | Automatic backoff retry and unified quota cards on model quota exhaustion |
+| `subagentCards` | `true` | Right-side subagent progress cards labeled with their parent chat, auto-collapsing when finished |
 
 If you don’t see expandable thought summaries, choose **Detailed** in Antigravity’s **Settings → Appearance → Conversation**. To use a local model, choose **OpenAI-compatible** in Studio’s thought translation settings and enter the endpoint and model name. Leave the key blank if your service doesn’t require one.
 
@@ -182,6 +184,7 @@ Contributions are welcome — please base and target pull requests against `dev`
 
 Licensed under the [MIT License](LICENSE). Thanks to the open-source projects and contributors behind this work:
 
+- **Upstream repository**: [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio) (MIT), the base of this fork
 - **Upstream base**: [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) (MIT)
 - **Design & early references**: [Nwflower/dsh-claude-style](https://github.com/Nwflower/dsh-claude-style), [SeredenFei/agy-claude-style](https://github.com/SeredenFei/agy-claude-style), [Gruu6y/agy-claude-style](https://github.com/Gruu6y/agy-claude-style), [MCRYII/antigravity-custom-themes](https://github.com/MCRYII/antigravity-custom-themes), [Microqian2th/dsh-codex-effort-slider](https://github.com/Microqian2th/dsh-codex-effort-slider)
 - **Companion plugin**: [yuhuan-dev/antigravity-usage-monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) (GPLv3, installed independently)
