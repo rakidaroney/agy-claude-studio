@@ -2393,3 +2393,173 @@ test('teardownSubagentCards removes detail panel, keydown listener, and inspect 
   f.env.document.dispatch('keydown', { key: 'Escape' });
   assert.equal(f.api.getSubagentCardsState().inspectedId, '');
 });
+
+function groupedDetailSteps() {
+  return [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000000000 },
+      userInput: { userResponse: 'Group consecutive steps' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000001000 },
+      plannerResponse: {
+        thinking: 'Inspecting first',
+        toolCalls: [
+          { id: 'call-1', name: 'read_file', argumentsJson: JSON.stringify({ Path: '/repo/src/a.js' }) },
+          { id: 'call-2', name: 'run_command', argumentsJson: JSON.stringify({ CommandLine: 'npm test' }) },
+        ],
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: 1700000002000,
+        toolCall: { id: 'call-1', name: 'read_file', argumentsJson: JSON.stringify({ Path: '/repo/src/a.js' }) },
+      },
+      viewFile: { absolutePathUri: 'file:///repo/src/a.js', content: 'export const a = 1;' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: 1700000003000,
+        toolCall: { id: 'call-2', name: 'run_command', argumentsJson: JSON.stringify({ CommandLine: 'npm test' }) },
+      },
+      runCommand: { commandLine: 'npm test', combinedOutput: 'ok', exitCode: 0 },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000004000 },
+      plannerResponse: { response: 'First answer' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000005000 },
+      plannerResponse: {
+        thinking: 'Second thought',
+        toolCalls: [{ id: 'call-3', name: 'grep_search', argumentsJson: JSON.stringify({ Query: 'widget' }) }],
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_GREP_SEARCH',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: 1700000006000,
+        toolCall: { id: 'call-3', name: 'grep_search', argumentsJson: JSON.stringify({ Query: 'widget' }) },
+      },
+      grepSearch: { results: [] },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000007000 },
+      plannerResponse: { response: 'Second answer' },
+    },
+  ];
+}
+
+async function openDetailWithSteps(f, steps, id = 'sub-a') {
+  f.providers.set(id, { getState: () => ({ trajectorySlice: { stepsInSlice: steps } }) });
+  f.runtime.resolveTrajectoryPayload = async () => ({ response: { trajectory: { steps } } });
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    [id]: subSummary(2, { parent: 'p1', role: 'Worker', createdTime: f.clock.now - 1000, stepCount: steps.length }),
+  });
+  f.api.syncSubagentCards();
+  const card = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="' + id + '"]');
+  assert.ok(card);
+  card.click();
+  await flushAsync();
+  const detail = f.env.document.querySelector('.ag-cs-subagent-detail');
+  assert.ok(detail);
+  return detail;
+}
+
+test('renderer groups consecutive thinking and tool steps into collapsible cards split by responses', async (t) => {
+  const f = createRendererFixture(t);
+  const detail = await openDetailWithSteps(f, groupedDetailSteps());
+  const stream = detail.querySelector('.ag-cs-subagent-stream');
+
+  const blocks = stream.children.map((el) => el.className.split(/\s+/)[0]);
+  assert.deepEqual(blocks, [
+    'ag-cs-subagent-task',
+    'ag-cs-subagent-group',
+    'ag-cs-subagent-response',
+    'ag-cs-subagent-group',
+    'ag-cs-subagent-response',
+  ]);
+
+  const groups = stream.querySelectorAll('.ag-cs-subagent-group');
+  assert.equal(groups.length, 2);
+  assert.ok(groups[0].querySelector('.ag-cs-subagent-group-head'));
+  assert.ok(groups[0].querySelector('.ag-cs-subagent-group-card'));
+  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 2 步工具 · 1 次思考');
+  assert.equal(groups[1].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 1 步工具 · 1 次思考');
+  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-head').getAttribute('aria-expanded'), 'true');
+
+  const firstGroup = groups[0];
+  const thinkHeads = firstGroup.querySelectorAll('.ag-cs-subagent-think-head');
+  assert.equal(thinkHeads.length, 1);
+  assert.equal(thinkHeads[0].getAttribute('data-icon'), 'thought');
+  const stepHeads = firstGroup.querySelectorAll('.ag-cs-subagent-step-head');
+  assert.equal(stepHeads.length, 2);
+  assert.equal(stepHeads[0].getAttribute('data-icon'), 'file');
+  assert.equal(stepHeads[1].getAttribute('data-icon'), 'terminal');
+  const firstStep = firstGroup.querySelector('.ag-cs-subagent-step');
+  assert.equal(firstStep.getAttribute('data-status'), 'done');
+  assert.equal(firstStep.querySelector('.ag-cs-subagent-step-mark').textContent, '');
+  assert.equal(groups[1].querySelector('.ag-cs-subagent-step-head').getAttribute('data-icon'), 'search');
+
+  firstGroup.querySelector('.ag-cs-subagent-group-head').click();
+  const afterCollapse = detail.querySelectorAll('.ag-cs-subagent-group');
+  assert.equal(afterCollapse.length, 2);
+  assert.equal(afterCollapse[0].classList.contains('is-collapsed'), true);
+  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-head').getAttribute('aria-expanded'), 'false');
+  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-card'), null);
+  assert.equal(afterCollapse[0].querySelectorAll('.ag-cs-subagent-think').length, 0);
+  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 2 步工具 · 1 次思考');
+  assert.ok(afterCollapse[1].querySelector('.ag-cs-subagent-group-card'));
+
+  afterCollapse[0].querySelector('.ag-cs-subagent-group-head').click();
+  const afterExpand = detail.querySelectorAll('.ag-cs-subagent-group');
+  assert.equal(afterExpand[0].classList.contains('is-collapsed'), false);
+  assert.ok(afterExpand[0].querySelector('.ag-cs-subagent-group-card'));
+  assert.equal(afterExpand[0].querySelectorAll('.ag-cs-subagent-step').length, 2);
+
+  const taskHead = detail.querySelector('.ag-cs-subagent-task-head');
+  assert.equal(taskHead.getAttribute('data-icon'), 'task');
+  assert.equal(detail.querySelector('.ag-cs-subagent-task-preview').textContent, 'Group consecutive steps');
+});
+
+test('renderer group summary reports running state, omits zero counts, and adapts to English copy', async (t) => {
+  const f = createRendererFixture(t, { language: 'en' });
+  const steps = [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000000000 },
+      userInput: { userResponse: 'Think only' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_GENERATING',
+      metadata: { createdAt: 1700000001000 },
+      plannerResponse: { thinking: 'Still reasoning' },
+    },
+  ];
+  const detail = await openDetailWithSteps(f, steps);
+  const groups = detail.querySelectorAll('.ag-cs-subagent-group');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-summary').textContent, 'Running · 1 thought');
+  assert.equal(groups[0].querySelector('.ag-cs-subagent-think').classList.contains('is-active'), true);
+  const head = groups[0].querySelector('.ag-cs-subagent-group-head');
+  head.click();
+  assert.equal(detail.querySelectorAll('.ag-cs-subagent-group')[0].querySelector('.ag-cs-subagent-group-card'), null);
+});

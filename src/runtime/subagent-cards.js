@@ -157,6 +157,12 @@
       detailOutput: '输出',
       detailScrollBottom: '回到底部',
       detailParentJump: '前往所属会话',
+      groupRunning: '运行中',
+      groupDone: '已执行',
+      groupTools: '{n} 步工具',
+      groupToolsOne: '{n} 步工具',
+      groupThinking: '{n} 次思考',
+      groupThinkingOne: '{n} 次思考',
     };
   }
 
@@ -751,6 +757,15 @@
     return head;
   }
 
+  function summarizeTaskLine(text) {
+    const lines = String(text == null ? '' : text).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].replace(/\s+/g, ' ').trim();
+      if (line) return line;
+    }
+    return '';
+  }
+
   function getThinkingPreview(item) {
     if (typeof item.preview === 'string' && item.preview.trim()) return item.preview.trim();
     const lines = String(item.text || '').split(/\r?\n/);
@@ -815,7 +830,7 @@
         }
         if (i < lines.length) i += 1;
         const pre = doc.createElement('pre');
-        pre.className = 'ag-cs-subagent-md-code';
+        pre.className = 'ag-cs-subagent-md-code ag-cs-subagent-md-pre';
         const code = doc.createElement('code');
         code.textContent = codeLines.join('\n');
         pre.appendChild(code);
@@ -859,9 +874,14 @@
     const wrap = createEl('div', 'ag-cs-subagent-task' + (expanded ? ' is-expanded' : ''));
     const head = createEl('button', 'ag-cs-subagent-task-head');
     head.type = 'button';
+    head.setAttribute('data-icon', 'task');
     head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     head.appendChild(createEl('span', 'ag-cs-subagent-task-label', copy.detailTask || ''));
-    head.appendChild(createEl('span', 'ag-cs-subagent-task-arrow', expanded ? '▾' : '▸'));
+    const summaryText = summarizeTaskLine(item.text);
+    const preview = createEl('span', 'ag-cs-subagent-task-preview', summaryText);
+    preview.title = summaryText;
+    head.appendChild(preview);
+    head.appendChild(createEl('span', 'ag-cs-subagent-task-arrow', ''));
     const body = createEl(
       'div',
       'ag-cs-subagent-task-body',
@@ -882,18 +902,95 @@
     );
     const head = createEl('button', 'ag-cs-subagent-think-head');
     head.type = 'button';
+    head.setAttribute('data-icon', 'thought');
     head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     head.appendChild(createEl('span', 'ag-cs-subagent-think-label', copy.detailThinking || ''));
     const previewText = getThinkingPreview(item);
     const preview = createEl('span', 'ag-cs-subagent-think-preview', previewText);
     preview.title = previewText;
     head.appendChild(preview);
-    head.appendChild(createEl('span', 'ag-cs-subagent-think-arrow', expanded ? '▾' : '▸'));
+    head.appendChild(createEl('span', 'ag-cs-subagent-think-arrow', ''));
     wrap.appendChild(head);
     if (expanded) {
       wrap.appendChild(createEl('div', 'ag-cs-subagent-think-body', item.text || ''));
     }
     bindDetailToggle(wrap, head, key, expanded);
+    return wrap;
+  }
+
+  function resolveStepIcon(item) {
+    const kind = String(item && item.activityKind || 'tool');
+    if (kind === 'reading_file') return 'file';
+    if (kind === 'editing_file') return 'edit';
+    if (kind === 'running_command' || kind === 'waiting_command') return 'terminal';
+    if (kind === 'searching' || kind === 'web_search') return 'search';
+    if (kind === 'mcp_tool') return 'mcp';
+    if (kind === 'subagent') return 'agent';
+    if (kind === 'thinking') return 'thought';
+    return 'tool';
+  }
+
+  function formatGroupSummary(copy, running, toolCount, thinkCount) {
+    const source = copy || {};
+    const parts = [running ? source.groupRunning : source.groupDone];
+    const pickTemplate = (single, plural, count) => (
+      count === 1 ? (single || plural) : (plural || single)
+    );
+    const fill = (template, count) => String(template || '').replace('{n}', String(count));
+    if (toolCount > 0) {
+      const template = pickTemplate(source.groupToolsOne, source.groupTools, toolCount);
+      if (template) parts.push(fill(template, toolCount));
+    }
+    if (thinkCount > 0) {
+      const template = pickTemplate(source.groupThinkingOne, source.groupThinking, thinkCount);
+      if (template) parts.push(fill(template, thinkCount));
+    }
+    return parts.filter((part) => part && String(part).trim()).join(' · ');
+  }
+
+  function buildDetailGroup(items, copy, lastThinkingItem) {
+    const first = items[0] || {};
+    const key = 'group:' + String(first.id || (first.stepIndex != null ? first.stepIndex : '0'));
+    const expanded = isItemExpanded(key, true);
+    let toolCount = 0;
+    let thinkCount = 0;
+    let running = false;
+    for (let i = 0; i < items.length; i += 1) {
+      const entry = items[i];
+      if (!entry) continue;
+      if (entry.kind === 'tool') {
+        toolCount += 1;
+        if (entry.status === 'running' || entry.status === 'waiting') running = true;
+      } else if (entry.kind === 'thinking') {
+        thinkCount += 1;
+        if (entry.active === true) running = true;
+      }
+    }
+    const summaryText = formatGroupSummary(copy, running, toolCount, thinkCount);
+    const wrap = createEl('div', 'ag-cs-subagent-group' + (expanded ? '' : ' is-collapsed'));
+    const head = createEl('button', 'ag-cs-subagent-group-head');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const summary = createEl('span', 'ag-cs-subagent-group-summary', summaryText);
+    summary.title = summaryText;
+    head.appendChild(summary);
+    head.appendChild(createEl('span', 'ag-cs-subagent-group-arrow', ''));
+    wrap.appendChild(head);
+    if (expanded) {
+      const card = createEl('div', 'ag-cs-subagent-group-card');
+      for (let i = 0; i < items.length; i += 1) {
+        const entry = items[i];
+        if (!entry) continue;
+        if (entry.kind === 'thinking') {
+          const defaultExpanded = lastThinkingItem === entry && entry.active === true;
+          card.appendChild(buildDetailThinkingBlock(entry, copy, defaultExpanded));
+        } else if (entry.kind === 'tool') {
+          card.appendChild(buildDetailToolBlock(entry, copy));
+        }
+      }
+      wrap.appendChild(card);
+    }
+    bindDetailToggle(null, head, key, expanded);
     return wrap;
   }
 
@@ -910,28 +1007,22 @@
     );
     wrap.setAttribute('data-status', status);
     const head = createEl(hasIo ? 'button' : 'div', 'ag-cs-subagent-step-head');
+    head.setAttribute('data-icon', resolveStepIcon(item));
     if (hasIo) {
       head.type = 'button';
       head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     }
-    const markText = status === 'done'
-      ? '✓'
-      : status === 'error'
-        ? '✕'
-        : status === 'running'
-          ? '●'
-          : '○';
-    const mark = createEl('span', 'ag-cs-subagent-step-mark', markText);
+    const mark = createEl('span', 'ag-cs-subagent-step-mark', '');
     mark.setAttribute('data-status', status);
     const actionKind = item.activityKind || 'tool';
     const actionLabel = (copy.activity && copy.activity[actionKind]) || actionKind;
     const detailText = item.detail || item.toolName || '';
     const detail = createEl('span', 'ag-cs-subagent-step-detail', detailText);
     detail.title = detailText;
-    head.appendChild(mark);
     head.appendChild(createEl('span', 'ag-cs-subagent-step-action', actionLabel));
     head.appendChild(detail);
-    if (hasIo) head.appendChild(createEl('span', 'ag-cs-subagent-step-arrow', expanded ? '▾' : '▸'));
+    head.appendChild(mark);
+    if (hasIo) head.appendChild(createEl('span', 'ag-cs-subagent-step-arrow', ''));
     wrap.appendChild(head);
     if (hasIo && expanded) {
       const io = createEl('div', 'ag-cs-subagent-step-io');
@@ -1220,17 +1311,35 @@
           break;
         }
       }
-      for (let i = 0; i < timeline.items.length; i += 1) {
+      let i = 0;
+      while (i < timeline.items.length) {
         const item = timeline.items[i];
-        if (!item || typeof item !== 'object') continue;
-        let block = null;
-        if (item.kind === 'task') block = buildDetailTaskBlock(item, copy);
-        else if (item.kind === 'thinking') {
-          const defaultExpanded = lastThinkingItem === item && item.active === true;
-          block = buildDetailThinkingBlock(item, copy, defaultExpanded);
-        } else if (item.kind === 'tool') block = buildDetailToolBlock(item, copy);
-        else if (item.kind === 'response') block = buildDetailResponseBlock(item, copy);
-        if (block) stream.appendChild(block);
+        if (!item || typeof item !== 'object') {
+          i += 1;
+          continue;
+        }
+        if (item.kind === 'task') {
+          stream.appendChild(buildDetailTaskBlock(item, copy));
+          i += 1;
+          continue;
+        }
+        if (item.kind === 'response') {
+          stream.appendChild(buildDetailResponseBlock(item, copy));
+          i += 1;
+          continue;
+        }
+        if (item.kind === 'thinking' || item.kind === 'tool') {
+          const group = [];
+          while (i < timeline.items.length) {
+            const next = timeline.items[i];
+            if (next && typeof next === 'object' && next.kind !== 'thinking' && next.kind !== 'tool') break;
+            if (next && typeof next === 'object') group.push(next);
+            i += 1;
+          }
+          if (group.length > 0) stream.appendChild(buildDetailGroup(group, copy, lastThinkingItem));
+          continue;
+        }
+        i += 1;
       }
     }
     if (wasFollowing) {
@@ -2118,9 +2227,9 @@
       inspectedId && detailEl && dockEl && dockEl.classList.contains('has-detail')
     );
     const maxDockWidth = Math.max(0, vw - 32);
-    let dockWidth = hasDetail ? Math.min(720, vw - 32) : (collapsed ? 208 : 276);
+    let dockWidth = hasDetail ? Math.min(736, vw - 32) : (collapsed ? 208 : 276);
     dockWidth = Math.max(0, Math.min(dockWidth, maxDockWidth));
-    const narrowDetail = hasDetail && vw < 760;
+    const narrowDetail = hasDetail && vw < 780;
     let rightOffset = 16;
     if (Number.isFinite(minBoundary)) {
       rightOffset = Math.max(16, Math.round(vw - minBoundary) + 12);
