@@ -23,6 +23,43 @@
     'CORTEX_STEP_STATUS_WAITING',
     'CORTEX_STEP_STATUS_PENDING',
   ]);
+  const TIMELINE_IGNORED_STEP_TYPES = new Set([
+    'CHECKPOINT',
+    'EPHEMERAL_MESSAGE',
+    'CONVERSATION_HISTORY',
+    'KNOWLEDGE_ARTIFACTS',
+  ]);
+  const TIMELINE_TOOL_STEP_TYPES = new Set([
+    'VIEW_FILE',
+    'CODE_ACTION',
+    'RUN_COMMAND',
+    'COMMAND_STATUS',
+    'GREP_SEARCH',
+    'FIND',
+    'LIST_DIRECTORY',
+    'SEARCH_WEB',
+    'BROWSER_SUBAGENT',
+    'MCP_TOOL',
+    'GENERIC',
+  ]);
+  const TIMELINE_DEFAULT_MAX_ITEMS = 120;
+  const TIMELINE_DEFAULT_MAX_OUTPUT_CHARS = 4000;
+  const TIMELINE_DEFAULT_MAX_THINKING_CHARS = 8000;
+  const TIMELINE_MAX_ARGS_CHARS = 1200;
+  const TIMELINE_PREVIEW_MAX_CHARS = 96;
+  const TIMELINE_ACTIVE_STATUSES = new Set([
+    'RUNNING',
+    'GENERATING',
+    'PENDING',
+    'IN_PROGRESS',
+  ]);
+  const NON_TASK_SYSTEM_PATTERNS = [
+    /session[\s_-]*start/i,
+    /sessionstart/i,
+    /记忆宫殿/,
+    /memory[\s_-]*palace/i,
+    /\batlas\b/i,
+  ];
 
   function unwrapSummary(value) {
     let current = value;
@@ -433,7 +470,10 @@
   function extractLatestFocusText(steps) {
     if (!Array.isArray(steps)) return '';
     for (let i = steps.length - 1; i >= 0; i -= 1) {
-      const toolCall = getStepToolCall(steps[i]);
+      const step = steps[i];
+      if (!step || typeof step !== 'object') continue;
+      if (isUserInputStep(step)) break;
+      const toolCall = getStepToolCall(step);
       if (!toolCall) continue;
       if (String(toolCall.name || '').trim().toLowerCase() !== 'update_focus') continue;
       const args = parseToolArguments(toolCall);
@@ -490,6 +530,17 @@
     };
     if (Object.prototype.hasOwnProperty.call(known, stepCase)) return known[stepCase];
     return 'CORTEX_STEP_TYPE_' + stepCase.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
+  }
+
+  function getShortStepType(step) {
+    const type = getStepType(step);
+    return type.startsWith('CORTEX_STEP_TYPE_') ? type.slice('CORTEX_STEP_TYPE_'.length) : type;
+  }
+
+  function isUserInputStep(step) {
+    if (!step || typeof step !== 'object') return false;
+    const type = getStepType(step);
+    return type === 'CORTEX_STEP_TYPE_USER_INPUT' || type === 'USER_INPUT';
   }
 
   function normalizeActivityStatus(step) {
@@ -686,7 +737,7 @@
       for (let i = Math.min(beforeIdx, steps.length) - 1; i >= 0; i -= 1) {
         const step = steps[i];
         if (!step || typeof step !== 'object') continue;
-        if (getStepType(step) === 'CORTEX_STEP_TYPE_USER_INPUT') break;
+        if (isUserInputStep(step)) break;
         const toolCall = getStepToolCall(step);
         if (String(toolCall?.name || '').trim().toLowerCase() !== 'update_focus') continue;
         const args = parseToolArguments(toolCall);
@@ -699,7 +750,7 @@
     const hasCompletedToolInTurn = (beforeIdx) => {
       for (let i = beforeIdx - 1; i >= 0; i -= 1) {
         const step = steps[i];
-        if (getStepType(step) === 'CORTEX_STEP_TYPE_USER_INPUT') return false;
+        if (isUserInputStep(step)) return false;
         const info = parsed[i];
         if (!info || info.isIgnored) continue;
         if (info.isToolStep) return true;
@@ -770,6 +821,846 @@
       activity: classifyStepActivity(list),
       focusText: extractLatestFocusText(list),
       checklist: extractLatestChecklist(list),
+    };
+  }
+
+  function hasChecklistContent(checklist) {
+    if (!checklist || typeof checklist !== 'object' || Array.isArray(checklist)) return false;
+    if (Array.isArray(checklist.items) && checklist.items.length > 0) return true;
+    const total = Number(checklist.total);
+    if (Number.isFinite(total) && total > 0) return true;
+    return Object.keys(checklist).length > 0;
+  }
+
+  function isProgressRunning(progress, runningHint) {
+    if (runningHint !== undefined) {
+      if (typeof runningHint === 'string') {
+        const state = runningHint.trim().toLowerCase();
+        return isActiveState(state) || state === 'running';
+      }
+      return Boolean(runningHint);
+    }
+    if (progress && typeof progress === 'object') {
+      if (progress.running === false || progress.isRunning === false || progress.active === false) return false;
+      if (progress.running === true || progress.isRunning === true || progress.active === true) return true;
+      if (typeof progress.state === 'string' && progress.state.trim()) {
+        const state = progress.state.trim().toLowerCase();
+        return isActiveState(state) || state === 'running' || state === 'active';
+      }
+    }
+    return true;
+  }
+
+  function mergeSubagentProgress(prevProgress, nextProgress, runningHint) {
+    const prev = prevProgress && typeof prevProgress === 'object' ? prevProgress : {};
+    const next = nextProgress && typeof nextProgress === 'object' ? nextProgress : {};
+    let checklist;
+    if (hasChecklistContent(next.checklist)) {
+      checklist = next.checklist;
+    } else if (hasChecklistContent(prev.checklist)) {
+      checklist = prev.checklist;
+    } else {
+      checklist = next.checklist != null ? next.checklist : (prev.checklist != null ? prev.checklist : null);
+    }
+    const nextFocus = typeof next.focusText === 'string' ? next.focusText.trim() : '';
+    let focusText = nextFocus;
+    if (!focusText && isProgressRunning(next, runningHint)) {
+      focusText = typeof prev.focusText === 'string' ? prev.focusText.trim() : '';
+    }
+    return {
+      activity: next.activity || prev.activity || null,
+      focusText,
+      checklist,
+    };
+  }
+
+  function getStepRawValue(step, key) {
+    if (!step || typeof step !== 'object') return null;
+    if (step[key] != null) return step[key];
+    if (step.step && step.step.case === key && step.step.value != null) return step.step.value;
+    return null;
+  }
+
+  function getShortStepStatus(step) {
+    if (!step || typeof step !== 'object') return '';
+    const raw = normalizeActivityStatus(step);
+    return raw.startsWith('CORTEX_STEP_STATUS_') ? raw.slice('CORTEX_STEP_STATUS_'.length) : raw;
+  }
+
+  function normalizeToolCallEntry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const fn = raw.function && typeof raw.function === 'object' ? raw.function : null;
+    const nameRaw = raw.name ?? raw.toolName ?? raw.tool_name ?? (fn ? fn.name : undefined);
+    const argsRaw =
+      raw.argumentsJson ??
+      raw.arguments_json ??
+      raw.arguments ??
+      raw.args ??
+      raw.input ??
+      (fn ? fn.arguments : undefined);
+    const name = nameRaw == null ? '' : String(nameRaw).trim();
+    if (!name && argsRaw == null) return null;
+    const out = { ...raw };
+    if (out.name == null && name) out.name = name;
+    if (
+      out.argumentsJson == null &&
+      out.arguments_json == null &&
+      out.arguments == null &&
+      argsRaw !== undefined
+    ) {
+      out.arguments = argsRaw;
+    }
+    return out;
+  }
+
+  function getTimelineExecutionToolCall(step) {
+    if (!step || typeof step !== 'object') return null;
+    const candidates = [
+      getStepToolCall(step),
+      step.toolCall,
+      step.tool_call,
+      step.step && step.step.value && typeof step.step.value === 'object' ? step.step.value.toolCall : null,
+      Array.isArray(step.tool_calls) ? step.tool_calls[0] : null,
+      getShortStepType(step) !== 'PLANNER_RESPONSE' && Array.isArray(step.toolCalls)
+        ? step.toolCalls[0]
+        : null,
+    ];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const normalized = normalizeToolCallEntry(candidates[i]);
+      if (normalized) return normalized;
+    }
+    return null;
+  }
+
+  function getTimelinePlannerResponse(step) {
+    if (!step || typeof step !== 'object') return {};
+    const direct = getStepRawValue(step, 'plannerResponse');
+    if (direct && typeof direct === 'object' && !Array.isArray(direct) && Object.keys(direct).length > 0) {
+      return direct;
+    }
+    const synthesized = {};
+    if (step.thinking !== undefined) synthesized.thinking = step.thinking;
+    if (step.response !== undefined) synthesized.response = step.response;
+    if (step.modifiedResponse !== undefined) synthesized.modifiedResponse = step.modifiedResponse;
+    if (step.toolCalls !== undefined) synthesized.toolCalls = step.toolCalls;
+    if (step.tool_calls !== undefined) synthesized.tool_calls = step.tool_calls;
+    return synthesized;
+  }
+
+  function getTimelinePlannerToolCalls(step, plannerResponse) {
+    const lists = [
+      plannerResponse ? plannerResponse.toolCalls : null,
+      plannerResponse ? plannerResponse.tool_calls : null,
+      step ? step.toolCalls : null,
+      step ? step.tool_calls : null,
+    ];
+    for (let i = 0; i < lists.length; i += 1) {
+      const list = lists[i];
+      if (!Array.isArray(list)) continue;
+      const calls = [];
+      for (let j = 0; j < list.length; j += 1) {
+        const normalized = normalizeToolCallEntry(list[j]);
+        if (normalized) calls.push(normalized);
+      }
+      if (calls.length > 0) return calls;
+    }
+    return [];
+  }
+
+  function thinkingValueToText(value) {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      const nested = value.thinking ?? value.text ?? value.content ?? value.response;
+      return nested == null ? '' : String(nested);
+    }
+    return '';
+  }
+
+  function extractDisplayText(value, depth = 0) {
+    if (value == null || depth > 6) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value === 'bigint') return value.toString();
+    if (Array.isArray(value)) {
+      return value
+        .map((item) => extractDisplayText(item, depth + 1))
+        .filter((text) => text && text.trim())
+        .join('\n');
+    }
+    if (typeof value === 'object') {
+      const fields = [
+        'combinedOutput',
+        'output',
+        'stdout',
+        'stderr',
+        'content',
+        'text',
+        'result',
+        'response',
+        'message',
+        'error',
+        'summary',
+        'full',
+        'truncated',
+        'markdown',
+      ];
+      const parts = [];
+      for (let i = 0; i < fields.length; i += 1) {
+        const field = fields[i];
+        if (value[field] == null) continue;
+        const text = extractDisplayText(value[field], depth + 1);
+        const trimmed = text ? text.trim() : '';
+        if (trimmed && !parts.includes(trimmed)) parts.push(trimmed);
+      }
+      if (parts.length > 0) return parts.join('\n');
+      try {
+        return JSON.stringify(value, (_key, val) => (typeof val === 'bigint' ? val.toString() : val), 2) || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  function extractTimelineStepOutput(step) {
+    if (!step || typeof step !== 'object') return '';
+    const genericVal = getStepValue(step, 'generic');
+    const runCommandVal = getStepValue(step, 'runCommand');
+    const viewFileVal = getStepValue(step, 'viewFile');
+    const candidates = [
+      genericVal.output,
+      genericVal.result,
+      genericVal.response,
+      runCommandVal.combinedOutput,
+      runCommandVal.output,
+      viewFileVal.content,
+      step.content,
+      step.output,
+      step.result,
+      step.response,
+    ];
+    const nested =
+      step.step && step.step.value && typeof step.step.value === 'object' ? step.step.value : null;
+    if (nested && nested !== genericVal && nested !== runCommandVal && nested !== viewFileVal) {
+      candidates.push(nested.content, nested.output, nested.result);
+    }
+    for (let i = 0; i < candidates.length; i += 1) {
+      const text = extractDisplayText(candidates[i]);
+      if (text && text.trim()) return text.trim();
+    }
+    return '';
+  }
+
+  function formatTimelineArgsPreview(rawArgs) {
+    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return '';
+    const keys = Object.keys(rawArgs).filter((key) => rawArgs[key] != null);
+    if (keys.length === 0) return '';
+    const lines = [];
+    let hasComplex = false;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      const value = rawArgs[key];
+      if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (trimmed) lines.push(`${key}: ${trimmed}`);
+      } else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+        lines.push(`${key}: ${String(value)}`);
+      } else if (
+        Array.isArray(value) &&
+        value.every((item) => item == null || typeof item !== 'object')
+      ) {
+        const joined = value
+          .map((item) => (item == null ? '' : String(item)))
+          .filter(Boolean)
+          .join(', ');
+        if (joined) lines.push(`${key}: ${joined}`);
+        else if (value.length === 0) lines.push(`${key}: []`);
+      } else {
+        hasComplex = true;
+      }
+    }
+    let text = '';
+    if (hasComplex) {
+      try {
+        text = JSON.stringify(rawArgs, (_key, val) => (typeof val === 'bigint' ? val.toString() : val), 2) || '';
+      } catch {
+        text = lines.join('\n');
+      }
+    } else {
+      text = lines.join('\n');
+    }
+    if (text.length > TIMELINE_MAX_ARGS_CHARS) text = text.slice(0, TIMELINE_MAX_ARGS_CHARS);
+    return text;
+  }
+
+  function stepHasErrorSignal(step, shortStatus) {
+    if (
+      shortStatus.includes('ERROR') ||
+      shortStatus.includes('FAIL') ||
+      shortStatus.includes('CANCEL')
+    ) {
+      return true;
+    }
+    const visited = new Set();
+    const scan = (value, depth) => {
+      if (!value || typeof value !== 'object' || depth > 5 || visited.has(value)) return false;
+      visited.add(value);
+      if (Array.isArray(value)) return value.some((item) => scan(item, depth + 1));
+      if (value.isError === true || value.is_error === true || value.error === true || value.success === false) {
+        return true;
+      }
+      if (typeof value.error === 'string' && value.error.trim()) return true;
+      const exitKeys = ['exitCode', 'exit_code', 'exitcode', 'returnCode', 'return_code'];
+      for (let i = 0; i < exitKeys.length; i += 1) {
+        const raw = value[exitKeys[i]];
+        if (raw == null || raw === '') continue;
+        const num = Number(raw);
+        if (Number.isFinite(num) && num !== 0) return true;
+      }
+      const containers = [
+        'metadata',
+        'generic',
+        'result',
+        'runCommand',
+        'commandStatus',
+        'viewFile',
+        'codeAction',
+        'grepSearch',
+        'output',
+        'content',
+        'response',
+        'results',
+        'items',
+        'step',
+        'value',
+        'data',
+      ];
+      for (let i = 0; i < containers.length; i += 1) {
+        const child = value[containers[i]];
+        if (child && typeof child === 'object' && scan(child, depth + 1)) return true;
+      }
+      return false;
+    };
+    return scan(step, 0);
+  }
+
+  function getTimelineStepStatus(step) {
+    const shortStatus = getShortStepStatus(step);
+    if (stepHasErrorSignal(step, shortStatus)) return 'error';
+    if (shortStatus === 'WAITING' || shortStatus === 'PENDING' || shortStatus === 'NOT_STARTED') {
+      return 'waiting';
+    }
+    if (
+      shortStatus === 'RUNNING' ||
+      shortStatus === 'GENERATING' ||
+      shortStatus === 'IN_PROGRESS'
+    ) {
+      return 'running';
+    }
+    return 'done';
+  }
+
+  function isTimelineStepActive(step) {
+    return TIMELINE_ACTIVE_STATUSES.has(getShortStepStatus(step));
+  }
+
+  function getStepCreatedAtMs(step) {
+    if (!step || typeof step !== 'object') return 0;
+    const meta = step.metadata && typeof step.metadata === 'object' ? step.metadata : {};
+    const nested = step.step && step.step.value && typeof step.step.value === 'object' ? step.step.value : {};
+    const nestedMeta = nested.metadata && typeof nested.metadata === 'object' ? nested.metadata : {};
+    return firstTimestampMs([
+      meta.createdAt,
+      meta.created_at,
+      meta.createTime,
+      nestedMeta.createdAt,
+      nestedMeta.created_at,
+      step.createdAt,
+      step.created_at,
+      step.createdAtMs,
+      step.timestamp,
+      meta.completedAt,
+      meta.completed_at,
+      nestedMeta.completedAt,
+      step.completedAt,
+    ]);
+  }
+
+  function extractUserInputItemText(item) {
+    if (typeof item === 'string') return item;
+    if (!item || typeof item !== 'object') return '';
+    if (typeof item.text === 'string' && item.text.trim()) return item.text;
+    if (typeof item.content === 'string' && item.content.trim()) return item.content;
+    if (typeof item.query === 'string' && item.query.trim()) return item.query;
+    if (item.chunk && typeof item.chunk === 'object') {
+      if (item.chunk.case === 'text' && typeof item.chunk.value === 'string') return item.chunk.value;
+      const scopeContent = item.chunk.value?.scopeItem?.value?.content;
+      if (typeof scopeContent === 'string' && scopeContent.trim()) return scopeContent;
+    }
+    return '';
+  }
+
+  function cleanUserInputText(raw) {
+    if (raw == null) return '';
+    let text = String(raw);
+    const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+    if (reqMatch && reqMatch[1] && reqMatch[1].trim()) {
+      text = reqMatch[1];
+    } else {
+      text = text
+        .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, '')
+        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+        .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, '');
+    }
+    return text.trim();
+  }
+
+  function extractUserInputTextFromStep(step) {
+    if (!step || typeof step !== 'object') return '';
+    const rawVal = getStepRawValue(step, 'userInput');
+    const val = rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal) ? rawVal : {};
+    const candidates = [];
+    if (typeof val.userResponse === 'string') candidates.push(val.userResponse);
+    if (typeof val.response === 'string') candidates.push(val.response);
+    if (Array.isArray(val.items)) {
+      const joined = val.items
+        .map(extractUserInputItemText)
+        .filter((text) => text && text.trim())
+        .join('\n');
+      if (joined.trim()) candidates.push(joined);
+    }
+    if (typeof val.text === 'string') candidates.push(val.text);
+    if (typeof val.content === 'string') candidates.push(val.content);
+    if (typeof val.query === 'string') candidates.push(val.query);
+    if (typeof val.userInput === 'string') candidates.push(val.userInput);
+    if (typeof rawVal === 'string') candidates.push(rawVal);
+    if (typeof step.userResponse === 'string') candidates.push(step.userResponse);
+    if (typeof step.text === 'string') candidates.push(step.text);
+    if (typeof step.content === 'string') candidates.push(step.content);
+    if (typeof step.query === 'string') candidates.push(step.query);
+    if (Array.isArray(step.items)) {
+      const joined = step.items
+        .map(extractUserInputItemText)
+        .filter((text) => text && text.trim())
+        .join('\n');
+      if (joined.trim()) candidates.push(joined);
+    }
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cleaned = cleanUserInputText(candidates[i]);
+      if (cleaned) return cleaned;
+    }
+    return '';
+  }
+
+  function getSystemMessageRawText(step) {
+    if (!step || typeof step !== 'object') return '';
+    const collect = (value) => {
+      if (value == null) return '';
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value)) {
+        return value
+          .map((item) => collect(item))
+          .filter((text) => text && text.trim())
+          .join('\n');
+      }
+      if (typeof value === 'object') {
+        const fields = ['text', 'content', 'message', 'body', 'value', 'systemMessage', 'items'];
+        for (let i = 0; i < fields.length; i += 1) {
+          const text = collect(value[fields[i]]);
+          if (text && text.trim()) return text;
+        }
+      }
+      return '';
+    };
+    const rawVal = getStepRawValue(step, 'systemMessage');
+    let text = collect(rawVal);
+    if (!text.trim()) {
+      const fallbackKeys = ['content', 'text', 'message', 'systemMessage'];
+      for (let i = 0; i < fallbackKeys.length; i += 1) {
+        const candidate = collect(step[fallbackKeys[i]]);
+        if (candidate && candidate.trim()) {
+          text = candidate;
+          break;
+        }
+      }
+    }
+    return text;
+  }
+
+  function extractDelegatedTaskFromSystemMessage(step) {
+    let raw = getSystemMessageRawText(step);
+    if (!raw || !raw.trim()) return '';
+    raw = raw.replace(/<\/?SYSTEM_MESSAGE>/gi, '');
+    const parts = raw.split(/\[Message\]/i);
+    for (let i = 1; i < parts.length; i += 1) {
+      const segment = parts[i];
+      const contentIdx = segment.search(/content=/i);
+      if (contentIdx < 0) continue;
+      let content = segment.slice(contentIdx + 'content='.length).trim();
+      if (!content) continue;
+      if (NON_TASK_SYSTEM_PATTERNS.some((pattern) => pattern.test(content))) continue;
+      return content;
+    }
+    return '';
+  }
+
+  function mergeTimelineToolCalls(primary, fallback) {
+    if (!primary) return fallback || null;
+    if (!fallback) return primary;
+    const primaryArgs = parseToolArguments(primary);
+    const fallbackArgs = parseToolArguments(fallback);
+    const mergedArgs = {
+      ...(fallbackArgs && typeof fallbackArgs === 'object' ? fallbackArgs : {}),
+      ...(primaryArgs && typeof primaryArgs === 'object' ? primaryArgs : {}),
+    };
+    const out = { ...fallback, ...primary };
+    try {
+      out.argumentsJson = JSON.stringify(mergedArgs);
+    } catch {
+      if (fallback.argumentsJson != null && primary.argumentsJson == null) {
+        out.argumentsJson = fallback.argumentsJson;
+      }
+    }
+    delete out.arguments_json;
+    delete out.arguments;
+    delete out.args;
+    delete out.input;
+    return out;
+  }
+
+  function createTimelineActivityStep(step, toolCall) {
+    if (!step || typeof step !== 'object') return step;
+    const type = getStepType(step);
+    const normalizedType =
+      type && !type.startsWith('CORTEX_STEP_TYPE_') ? `CORTEX_STEP_TYPE_${type}` : type;
+    const baseMeta = step.metadata && typeof step.metadata === 'object' ? step.metadata : {};
+    const existingToolCall = getStepToolCall(step);
+    const needsToolCall = Boolean(toolCall) && (!existingToolCall || toolCall !== existingToolCall);
+    if (normalizedType === step.type && !needsToolCall) return step;
+    return {
+      ...step,
+      ...(normalizedType ? { type: normalizedType } : {}),
+      metadata: needsToolCall ? { ...baseMeta, toolCall } : baseMeta,
+    };
+  }
+
+  function buildPendingTimelineToolItem(plannerStep, toolCall, stepIndex, ordinal) {
+    const meta = plannerStep && plannerStep.metadata && typeof plannerStep.metadata === 'object'
+      ? plannerStep.metadata
+      : {};
+    const syntheticStep = {
+      type: 'CORTEX_STEP_TYPE_GENERIC',
+      status: plannerStep ? plannerStep.status : undefined,
+      metadata: {
+        toolCall,
+        createdAt: meta.createdAt,
+        toolSummary: meta.toolSummary,
+      },
+    };
+    const activity = extractSingleStepActivity(syntheticStep) || {};
+    const toolName = String(activity.toolName || toolCall?.name || '').trim().toLowerCase();
+    const plannerStatus = getTimelineStepStatus(plannerStep);
+    const status =
+      plannerStatus === 'error' ? 'error' : (plannerStatus === 'running' ? 'running' : 'waiting');
+    const args = parseToolArguments(toolCall) || {};
+    return {
+      kind: 'tool',
+      id: `step-${stepIndex}-tool-${ordinal}`,
+      stepIndex,
+      activityKind: activity.kind || 'tool',
+      toolName,
+      detail: String(activity.detail || toolName || '').slice(0, 72),
+      status,
+      argsPreview: formatTimelineArgsPreview(args),
+      outputPreview: '',
+      createdAtMs: getStepCreatedAtMs(plannerStep),
+    };
+  }
+
+  function extractSubagentTimelineFromSteps(steps, opts) {
+    const list = Array.isArray(steps) ? steps : [];
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const normalizeLimit = (value, fallback, min) => {
+      const num = Number(value);
+      return Number.isFinite(num) && num >= min ? Math.floor(num) : fallback;
+    };
+    const maxItems = normalizeLimit(options.maxItems, TIMELINE_DEFAULT_MAX_ITEMS, 0);
+    const maxOutputChars = normalizeLimit(
+      options.maxOutputChars,
+      TIMELINE_DEFAULT_MAX_OUTPUT_CHARS,
+      1
+    );
+    const maxThinkingChars = normalizeLimit(
+      options.maxThinkingChars,
+      TIMELINE_DEFAULT_MAX_THINKING_CHARS,
+      1
+    );
+
+    const execByIndex = new Map();
+    for (let i = 0; i < list.length; i += 1) {
+      const step = list[i];
+      if (!step || typeof step !== 'object') continue;
+      const shortType = getShortStepType(step);
+      if (TIMELINE_IGNORED_STEP_TYPES.has(shortType)) continue;
+      if (!TIMELINE_TOOL_STEP_TYPES.has(shortType)) continue;
+      const toolCall = getTimelineExecutionToolCall(step);
+      const toolName = String(toolCall?.name || '').trim().toLowerCase();
+      if (BOOKKEEPING_TOOLS.has(toolName)) continue;
+      const outputText = extractTimelineStepOutput(step);
+      if (shortType === 'GENERIC' && !toolCall && !outputText) continue;
+      execByIndex.set(i, { toolCall, shortType, outputText });
+    }
+
+    const matchedExecIndexes = new Set();
+    const plannerPendingByIndex = new Map();
+    const plannerExecMatch = new Map();
+    for (let i = 0; i < list.length; i += 1) {
+      const step = list[i];
+      if (!step || typeof step !== 'object') continue;
+      if (getShortStepType(step) !== 'PLANNER_RESPONSE') continue;
+      const plannerResponse = getTimelinePlannerResponse(step);
+      const toolCalls = getTimelinePlannerToolCalls(step, plannerResponse).filter(
+        (toolCall) => !BOOKKEEPING_TOOLS.has(String(toolCall.name || '').trim().toLowerCase())
+      );
+      if (toolCalls.length === 0) continue;
+      let windowEnd = list.length;
+      for (let j = i + 1; j < list.length; j += 1) {
+        const nextStep = list[j];
+        if (!nextStep || typeof nextStep !== 'object') continue;
+        const nextShortType = getShortStepType(nextStep);
+        if (nextShortType === 'PLANNER_RESPONSE' || nextShortType === 'USER_INPUT') {
+          windowEnd = j;
+          break;
+        }
+      }
+      let cursor = i + 1;
+      const unmatched = [];
+      for (let k = 0; k < toolCalls.length; k += 1) {
+        const toolCall = toolCalls[k];
+        const callId = String(
+          toolCall.id ?? toolCall.toolCallId ?? toolCall.tool_call_id ?? toolCall.callId ?? ''
+        ).trim();
+        const callName = String(toolCall.name || '').trim().toLowerCase();
+        let matchedIndex = -1;
+        if (callId) {
+          for (let j = i + 1; j < windowEnd; j += 1) {
+            const record = execByIndex.get(j);
+            if (!record || matchedExecIndexes.has(j)) continue;
+            const execId = String(
+              record.toolCall?.id ??
+                record.toolCall?.toolCallId ??
+                record.toolCall?.tool_call_id ??
+                record.toolCall?.callId ??
+                ''
+            ).trim();
+            if (execId && execId === callId) {
+              matchedIndex = j;
+              break;
+            }
+          }
+        }
+        if (matchedIndex < 0) {
+          for (let j = cursor; j < windowEnd; j += 1) {
+            const record = execByIndex.get(j);
+            if (!record || matchedExecIndexes.has(j)) continue;
+            const execName = String(record.toolCall?.name || '').trim().toLowerCase();
+            if (!callName || !execName || execName === callName) {
+              matchedIndex = j;
+              break;
+            }
+          }
+        }
+        if (matchedIndex >= 0) {
+          matchedExecIndexes.add(matchedIndex);
+          if (matchedIndex >= cursor) cursor = matchedIndex + 1;
+          if (!plannerExecMatch.has(matchedIndex)) plannerExecMatch.set(matchedIndex, toolCall);
+        } else {
+          unmatched.push(toolCall);
+        }
+      }
+      if (unmatched.length > 0) plannerPendingByIndex.set(i, unmatched);
+    }
+
+    const items = [];
+    let taskAdded = false;
+    for (let i = 0; i < list.length; i += 1) {
+      const step = list[i];
+      if (!step || typeof step !== 'object') continue;
+      const shortType = getShortStepType(step);
+      if (TIMELINE_IGNORED_STEP_TYPES.has(shortType)) continue;
+
+      if (shortType === 'USER_INPUT') {
+        if (!taskAdded) {
+          const text = extractUserInputTextFromStep(step);
+          if (text) {
+            items.push({
+              kind: 'task',
+              id: `step-${i}-task`,
+              stepIndex: i,
+              text,
+              createdAtMs: getStepCreatedAtMs(step),
+            });
+            taskAdded = true;
+          }
+        }
+        continue;
+      }
+
+      if (shortType === 'SYSTEM_MESSAGE') {
+        if (!taskAdded) {
+          const text = extractDelegatedTaskFromSystemMessage(step);
+          if (text) {
+            items.push({
+              kind: 'task',
+              id: `step-${i}-task`,
+              stepIndex: i,
+              text,
+              createdAtMs: getStepCreatedAtMs(step),
+            });
+            taskAdded = true;
+          }
+        }
+        continue;
+      }
+
+      if (shortType === 'PLANNER_RESPONSE') {
+        const plannerResponse = getTimelinePlannerResponse(step);
+        const active = isTimelineStepActive(step);
+        const createdAtMs = getStepCreatedAtMs(step);
+
+        let thinkingRaw = thinkingValueToText(plannerResponse.thinking);
+        if (!thinkingRaw.trim()) thinkingRaw = thinkingValueToText(step.thinking);
+        const thinkingText = thinkingRaw.trim()
+          ? thinkingRaw.trim().slice(0, maxThinkingChars)
+          : '';
+        if (thinkingText) {
+          items.push({
+            kind: 'thinking',
+            id: `step-${i}-thinking`,
+            stepIndex: i,
+            text: thinkingText,
+            preview: extractLiveTextSnippet(thinkingText, {
+              preferTail: false,
+              maxLen: TIMELINE_PREVIEW_MAX_CHARS,
+            }),
+            active,
+            createdAtMs,
+          });
+        }
+
+        let responseRaw = plannerResponse.modifiedResponse != null
+          ? extractDisplayText(plannerResponse.modifiedResponse)
+          : '';
+        if (!responseRaw.trim()) {
+          responseRaw = plannerResponse.response != null
+            ? extractDisplayText(plannerResponse.response)
+            : '';
+        }
+        if (!responseRaw.trim() && step.modifiedResponse != null) {
+          responseRaw = extractDisplayText(step.modifiedResponse);
+        }
+        if (!responseRaw.trim() && step.response != null) {
+          responseRaw = extractDisplayText(step.response);
+        }
+        const responseText = responseRaw.trim();
+        if (responseText) {
+          items.push({
+            kind: 'response',
+            id: `step-${i}-response`,
+            stepIndex: i,
+            text: responseText,
+            active,
+            createdAtMs,
+          });
+        }
+
+        const pendingCalls = plannerPendingByIndex.get(i);
+        if (pendingCalls && pendingCalls.length > 0) {
+          for (let k = 0; k < pendingCalls.length; k += 1) {
+            items.push(buildPendingTimelineToolItem(step, pendingCalls[k], i, k));
+          }
+        }
+        continue;
+      }
+
+      if (shortType === 'THINKING' || step.step?.case === 'thinking') {
+        let rawVal = getStepRawValue(step, 'thinking');
+        if (rawVal == null) rawVal = step.content ?? step.text ?? step.response;
+        const rawText = thinkingValueToText(rawVal);
+        const thinkingText = rawText.trim() ? rawText.trim().slice(0, maxThinkingChars) : '';
+        if (thinkingText) {
+          items.push({
+            kind: 'thinking',
+            id: `step-${i}-thinking`,
+            stepIndex: i,
+            text: thinkingText,
+            preview: extractLiveTextSnippet(thinkingText, {
+              preferTail: false,
+              maxLen: TIMELINE_PREVIEW_MAX_CHARS,
+            }),
+            active: isTimelineStepActive(step),
+            createdAtMs: getStepCreatedAtMs(step),
+          });
+        }
+        continue;
+      }
+
+      const execRecord = execByIndex.get(i);
+      if (execRecord) {
+        const plannerToolCall = plannerExecMatch.get(i) || null;
+        const effectiveToolCall = mergeTimelineToolCalls(execRecord.toolCall, plannerToolCall);
+        const activityStep = createTimelineActivityStep(step, effectiveToolCall);
+        const activity = extractSingleStepActivity(activityStep) || {};
+        const toolName = String(
+          activity.toolName || effectiveToolCall?.name || ''
+        ).trim().toLowerCase();
+        const args = parseToolArguments(effectiveToolCall) || {};
+        const outputText = execRecord.outputText || '';
+        items.push({
+          kind: 'tool',
+          id: `step-${i}-tool`,
+          stepIndex: i,
+          activityKind: activity.kind || 'tool',
+          toolName,
+          detail: String(activity.detail || toolName || '').slice(0, 72),
+          status: getTimelineStepStatus(step),
+          argsPreview: formatTimelineArgsPreview(args),
+          outputPreview:
+            outputText.length > maxOutputChars ? outputText.slice(0, maxOutputChars) : outputText,
+          createdAtMs: getStepCreatedAtMs(step),
+        });
+      }
+    }
+
+    const totalItems = items.length;
+    let finalItems = items;
+    let truncatedCount = 0;
+    if (totalItems > maxItems) {
+      if (maxItems <= 0) {
+        finalItems = [];
+        truncatedCount = totalItems;
+      } else {
+        const taskItem = items.find((item) => item.kind === 'task') || null;
+        if (taskItem) {
+          const rest = items.filter((item) => item !== taskItem);
+          const keepCount = Math.max(0, maxItems - 1);
+          const newest = keepCount > 0 ? rest.slice(-keepCount) : [];
+          finalItems = [taskItem, ...newest];
+          truncatedCount = totalItems - finalItems.length;
+        } else {
+          finalItems = items.slice(-maxItems);
+          truncatedCount = totalItems - finalItems.length;
+        }
+      }
+    }
+
+    return {
+      items: finalItems,
+      totalSteps: list.length,
+      truncatedCount,
+      progress: extractSubagentProgressFromSteps(list),
     };
   }
 
@@ -1032,6 +1923,18 @@
       parentPrefix: '来自',
       untitledParent: '未命名会话',
       progressLabel: '进度',
+      detailOpen: '查看详情',
+      detailClose: '关闭详情',
+      detailRefresh: '刷新',
+      detailLoading: '正在加载执行过程…',
+      detailEmpty: '暂无可展示的执行步骤',
+      detailTask: '任务指令',
+      detailThinking: '思考过程',
+      detailResponse: '执行回复',
+      detailArgs: '参数',
+      detailOutput: '输出',
+      detailScrollBottom: '回到底部',
+      detailParentJump: '前往所属会话',
     },
     'zh-TW': {
       title: '子代理',
@@ -1065,6 +1968,18 @@
       parentPrefix: '來自',
       untitledParent: '未命名會話',
       progressLabel: '進度',
+      detailOpen: '查看詳情',
+      detailClose: '關閉詳情',
+      detailRefresh: '重新整理',
+      detailLoading: '正在載入執行過程…',
+      detailEmpty: '暫無可顯示的執行步驟',
+      detailTask: '任務指令',
+      detailThinking: '思考過程',
+      detailResponse: '執行回覆',
+      detailArgs: '參數',
+      detailOutput: '輸出',
+      detailScrollBottom: '回到底部',
+      detailParentJump: '前往所屬會話',
     },
     yue: {
       title: '子代理',
@@ -1098,6 +2013,18 @@
       parentPrefix: '來自',
       untitledParent: '未命名會話',
       progressLabel: '進度',
+      detailOpen: '睇詳情',
+      detailClose: '收埋詳情',
+      detailRefresh: '重新整理',
+      detailLoading: '載入緊執行過程…',
+      detailEmpty: '暫時未有可展示嘅執行步驟',
+      detailTask: '任務指令',
+      detailThinking: '思考過程',
+      detailResponse: '執行回覆',
+      detailArgs: '參數',
+      detailOutput: '輸出',
+      detailScrollBottom: '返到底部',
+      detailParentJump: '去所屬會話',
     },
     en: {
       title: 'Subagents',
@@ -1131,6 +2058,18 @@
       parentPrefix: 'from',
       untitledParent: 'Untitled chat',
       progressLabel: 'Progress',
+      detailOpen: 'View details',
+      detailClose: 'Close',
+      detailRefresh: 'Refresh',
+      detailLoading: 'Loading execution details…',
+      detailEmpty: 'No execution steps yet',
+      detailTask: 'Task prompt',
+      detailThinking: 'Thinking',
+      detailResponse: 'Response',
+      detailArgs: 'Arguments',
+      detailOutput: 'Output',
+      detailScrollBottom: 'Jump to latest',
+      detailParentJump: 'Open parent chat',
     },
     ja: {
       title: 'サブエージェント',
@@ -1164,6 +2103,18 @@
       parentPrefix: '親',
       untitledParent: '無題の会話',
       progressLabel: '進捗',
+      detailOpen: '詳細を表示',
+      detailClose: '詳細を閉じる',
+      detailRefresh: '更新',
+      detailLoading: '実行プロセスを読み込み中…',
+      detailEmpty: '表示できる実行ステップはありません',
+      detailTask: 'タスク指示',
+      detailThinking: '思考プロセス',
+      detailResponse: '応答',
+      detailArgs: '引数',
+      detailOutput: '出力',
+      detailScrollBottom: '最下部へ移動',
+      detailParentJump: '親の会話を開く',
     },
   };
 
@@ -1187,6 +2138,8 @@
     isSubagentSummary,
     normalizeSubagentEntry,
     extractSubagentProgressFromSteps,
+    extractSubagentTimelineFromSteps,
+    mergeSubagentProgress,
     reconcileSubagentCards,
     formatElapsedCompact,
     getSubagentCardsCopy,

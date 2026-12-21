@@ -956,7 +956,8 @@ function createDomEnv() {
     el.querySelectorAll = (sel) => {
       const out = [];
       const walk = (node) => {
-        for (const child of node.children) {
+        const children = node.children || [];
+        for (const child of children) {
           if (matchesSelector(child, sel)) out.push(child);
           walk(child);
         }
@@ -1019,8 +1020,10 @@ function createDomEnv() {
     createElement: (tag) => makeEl(tag),
     createTextNode: (text) => ({
       nodeType: 3,
+      children: [],
       textContent: String(text == null ? '' : text),
       parentElement: null,
+      contains(node) { return node === this; },
       remove() {},
     }),
     querySelectorAll: (sel) => body.querySelectorAll(sel),
@@ -1036,6 +1039,24 @@ function createDomEnv() {
     removeEventListener: (type, fn) => {
       const set = docListeners.get(type);
       if (set) set.delete(fn);
+    },
+    listenerCount: (type) => {
+      const set = docListeners.get(type);
+      return set ? set.size : 0;
+    },
+    dispatch: (type, extra = {}) => {
+      const ev = {
+        type,
+        target: documentMock,
+        currentTarget: documentMock,
+        defaultPrevented: false,
+        preventDefault() { ev.defaultPrevented = true; },
+        stopPropagation() { ev.stopped = true; },
+        ...extra,
+      };
+      const set = docListeners.get(type);
+      if (set) for (const fn of Array.from(set)) fn.call(documentMock, ev);
+      return ev;
     },
   };
 
@@ -1256,7 +1277,7 @@ test('renderer does not mount when subagentCards is false and cleans up existing
   f.runtime.cfg.subagentCards = false;
   f.api.syncSubagentCards();
   assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0 });
+  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
 
   f.runtime.cfg.subagentCards = true;
   f.api.syncSubagentCards();
@@ -1266,7 +1287,7 @@ test('renderer does not mount when subagentCards is false and cleans up existing
   f.runtime.cfg.subagentCards = false;
   f.api.syncSubagentCards();
   assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0 });
+  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
   assert.equal(f.timers.size, 0);
 });
 
@@ -1482,7 +1503,7 @@ test('renderer keeps pinned cards, pauses expiry on hover, and dismisses immedia
   cardA().querySelector('.ag-cs-subagent-dismiss').click();
   assert.equal(cardA(), null);
   assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0 });
+  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
 });
 
 test('renderer toggle collapses and expands the card list', (t) => {
@@ -1534,7 +1555,7 @@ test('teardownSubagentCards removes DOM, timers, listeners, and memory state', (
 
   f.api.teardownSubagentCards();
   assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0 });
+  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
   assert.equal(f.timers.size, 0);
   assert.equal(f.env.window.listenerCount('resize'), 0);
 
@@ -1545,4 +1566,830 @@ test('teardownSubagentCards removes DOM, timers, listeners, and memory state', (
   assert.ok(card);
   assert.equal(card.querySelector('.ag-cs-subagent-pin').classList.contains('is-pinned'), false);
   assert.equal(f.api.getSubagentCardsState().collapsed, false);
+});
+
+test('extractSubagentTimelineFromSteps parses task prompts, thinking, tools, outputs, errors, and responses', () => {
+  const steps = [
+    null,
+    {
+      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:00Z' },
+      systemMessage: {
+        text: [
+          '<SYSTEM_MESSAGE>',
+          '[Message]',
+          'timestamp=2026-11-25T02:00:00Z content=SessionStart hook injected context',
+          '[Message]',
+          'timestamp=2026-11-25T02:00:01Z content=记忆宫殿 Atlas 记忆同步完成',
+          '</SYSTEM_MESSAGE>',
+        ].join('\n'),
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:02Z' },
+      systemMessage: {
+        text:
+          '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-25T02:00:02Z content=Fix the parser bug in src/parser.js\n</SYSTEM_MESSAGE>',
+      },
+    },
+    { type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_DONE' },
+    { type: 'CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE' },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:03Z' },
+      plannerResponse: {
+        thinking: 'I should read the parser first.\nThen fix the bug.',
+        toolCalls: [
+          {
+            id: 'call-1',
+            name: 'read_file',
+            argumentsJson: JSON.stringify({ Path: '/repo/src/parser.js', StartLine: 1 }),
+          },
+          {
+            id: 'call-book',
+            name: 'update_steps',
+            argumentsJson: JSON.stringify({ steps: [{ title: 'Fix', status: 'pending' }] }),
+          },
+        ],
+      },
+    },
+    toolStep('update_steps', { steps: [{ title: 'Fix', status: 'in_progress' }] }),
+    toolStep('update_focus', { focus: 'Reading parser' }),
+    {
+      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-11-25T02:00:05Z',
+        toolCall: {
+          id: 'call-1',
+          name: 'read_file',
+          argumentsJson: JSON.stringify({
+            Path: '/repo/src/parser.js',
+            StartLine: 1,
+            EndLine: 40,
+          }),
+        },
+      },
+      viewFile: { absolutePathUri: 'file:///repo/src/parser.js', content: 'const a = 1;' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-11-25T02:00:06Z',
+        toolCall: {
+          name: 'run_command',
+          argumentsJson: JSON.stringify({ CommandLine: 'node --test' }),
+        },
+      },
+      runCommand: {
+        commandLine: 'node --test',
+        combinedOutput: 'not ok 1 - parser failed',
+        exitCode: 1,
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_GENERATING',
+      metadata: { createdAt: '2026-11-25T02:00:07Z' },
+      plannerResponse: {
+        thinking: 'Now I will search the docs',
+        toolCalls: [
+          {
+            id: 'call-2',
+            name: 'search_web',
+            argumentsJson: JSON.stringify({ query: 'parser docs' }),
+          },
+        ],
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:08Z' },
+      plannerResponse: {
+        response: 'draft response',
+        modifiedResponse: 'Final answer v2',
+      },
+    },
+  ];
+
+  const timeline = core.extractSubagentTimelineFromSteps(steps);
+  assert.equal(timeline.totalSteps, steps.length);
+  assert.equal(timeline.truncatedCount, 0);
+  assert.equal(timeline.items.length, 7);
+
+  const tasks = timeline.items.filter((item) => item.kind === 'task');
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].stepIndex, 2);
+  assert.equal(tasks[0].text, 'Fix the parser bug in src/parser.js');
+  assert.equal(tasks[0].createdAtMs, Date.parse('2026-11-25T02:00:02Z'));
+
+  const thinkings = timeline.items.filter((item) => item.kind === 'thinking');
+  assert.equal(thinkings.length, 2);
+  assert.equal(thinkings[0].stepIndex, 5);
+  assert.equal(thinkings[0].text, 'I should read the parser first.\nThen fix the bug.');
+  assert.equal(thinkings[0].preview, 'I should read the parser first.');
+  assert.equal(thinkings[0].active, false);
+  assert.equal(thinkings[0].createdAtMs, Date.parse('2026-11-25T02:00:03Z'));
+  assert.equal(thinkings[1].text, 'Now I will search the docs');
+  assert.equal(thinkings[1].active, true);
+
+  const tools = timeline.items.filter((item) => item.kind === 'tool');
+  assert.equal(tools.length, 3);
+  assert.deepEqual(
+    tools.map((item) => item.toolName),
+    ['read_file', 'run_command', 'search_web']
+  );
+  const readTool = tools[0];
+  assert.equal(readTool.stepIndex, 8);
+  assert.equal(readTool.activityKind, 'reading_file');
+  assert.equal(readTool.detail, 'parser.js:1-40');
+  assert.equal(readTool.status, 'done');
+  assert.match(readTool.argsPreview, /Path: \/repo\/src\/parser\.js/);
+  assert.match(readTool.argsPreview, /EndLine: 40/);
+  assert.equal(readTool.outputPreview, 'const a = 1;');
+  assert.equal(readTool.createdAtMs, Date.parse('2026-11-25T02:00:05Z'));
+
+  const commandTool = tools[1];
+  assert.equal(commandTool.activityKind, 'running_command');
+  assert.equal(commandTool.detail, 'node --test');
+  assert.equal(commandTool.status, 'error');
+  assert.match(commandTool.argsPreview, /CommandLine: node --test/);
+  assert.equal(commandTool.outputPreview, 'not ok 1 - parser failed');
+
+  const pendingTool = tools[2];
+  assert.equal(pendingTool.stepIndex, 10);
+  assert.equal(pendingTool.activityKind, 'web_search');
+  assert.equal(pendingTool.detail, 'parser docs');
+  assert.equal(pendingTool.status, 'running');
+  assert.equal(pendingTool.argsPreview, 'query: parser docs');
+  assert.equal(pendingTool.outputPreview, '');
+
+  const responses = timeline.items.filter((item) => item.kind === 'response');
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0].text, 'Final answer v2');
+  assert.equal(responses[0].active, false);
+  assert.equal(responses[0].createdAtMs, Date.parse('2026-11-25T02:00:08Z'));
+
+  assert.equal(timeline.items.some((item) => item.toolName === 'update_steps'), false);
+  assert.equal(timeline.items.some((item) => item.toolName === 'update_focus'), false);
+  assert.equal('progress' in timeline, true);
+  assert.equal(timeline.progress.focusText, 'Reading parser');
+});
+
+test('extractSubagentTimelineFromSteps supports simplified transcripts, USER_INPUT tasks, truncation, and maxItems', () => {
+  const simplified = core.extractSubagentTimelineFromSteps([
+    ,
+    { type: 'USER_INPUT', text: '<USER_REQUEST>Simplify task</USER_REQUEST>', createdAt: '2026-11-25T03:00:00Z' },
+    { type: 'PLANNER_RESPONSE', status: 'GENERATING', thinking: 'hmm', response: 'ok' },
+    {
+      type: 'GENERIC',
+      status: 'DONE',
+      content: 'tool output',
+      tool_calls: [{ name: 'grep_search', arguments: { Query: 'foo' } }],
+    },
+  ]);
+  assert.equal(simplified.totalSteps, 4);
+  assert.equal(simplified.items[0].kind, 'task');
+  assert.equal(simplified.items[0].text, 'Simplify task');
+  assert.equal(simplified.items[0].stepIndex, 1);
+  assert.equal(simplified.items[1].kind, 'thinking');
+  assert.equal(simplified.items[1].active, true);
+  assert.equal(simplified.items[2].kind, 'response');
+  assert.equal(simplified.items[2].text, 'ok');
+  assert.equal(simplified.items[3].kind, 'tool');
+  assert.equal(simplified.items[3].activityKind, 'searching');
+  assert.equal(simplified.items[3].toolName, 'grep_search');
+  assert.equal(simplified.items[3].detail, 'foo');
+  assert.equal(simplified.items[3].argsPreview, 'Query: foo');
+  assert.equal(simplified.items[3].outputPreview, 'tool output');
+
+  const longOutput = 'O'.repeat(200);
+  const longThinking = 'T'.repeat(200);
+  const steps = [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000000000 },
+      userInput: { userResponse: 'Run long task' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000001000 },
+      plannerResponse: { thinking: longThinking },
+    },
+    ...Array.from({ length: 8 }, (_, idx) => ({
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: 1700000002000 + idx,
+        toolCall: {
+          name: 'run_command',
+          argumentsJson: JSON.stringify({ CommandLine: `echo ${idx}` }),
+        },
+      },
+      runCommand: {
+        commandLine: `echo ${idx}`,
+        combinedOutput: `${longOutput}-${idx}`,
+        exitCode: 0,
+      },
+    })),
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000010000 },
+      plannerResponse: { response: 'All done' },
+    },
+  ];
+
+  const base = core.extractSubagentTimelineFromSteps(steps);
+  const limited = core.extractSubagentTimelineFromSteps(steps, {
+    maxOutputChars: 50,
+    maxThinkingChars: 20,
+  });
+  const thinking = limited.items.find((item) => item.kind === 'thinking');
+  assert.equal(thinking.text.length, 20);
+  assert.ok(thinking.preview.length <= 96);
+  const firstTool = limited.items.find((item) => item.kind === 'tool');
+  assert.equal(firstTool.outputPreview.length, 50);
+  assert.ok(firstTool.outputPreview.startsWith('OOOO'));
+  assert.equal(limited.truncatedCount, 0);
+
+  const capped = core.extractSubagentTimelineFromSteps(steps, { maxItems: 4 });
+  assert.equal(capped.items.length, 4);
+  assert.equal(capped.items[0].kind, 'task');
+  assert.equal(capped.items[0].text, 'Run long task');
+  assert.deepEqual(capped.items.slice(1), base.items.slice(-3));
+  assert.equal(capped.truncatedCount, base.items.length - 4);
+  assert.equal(capped.totalSteps, steps.length);
+});
+
+test('mergeSubagentProgress preserves previous checklist and running focus while preferring latest activity', () => {
+  const prev = {
+    activity: {
+      kind: 'running_command',
+      detail: 'old',
+      toolName: 'run_command',
+      waiting: false,
+      startedAt: 0,
+    },
+    focusText: 'Old focus',
+    checklist: {
+      done: 1,
+      total: 2,
+      currentTitle: 'Next',
+      items: [
+        { title: 'A', status: 'done' },
+        { title: 'Next', status: 'pending' },
+      ],
+    },
+  };
+  const next = {
+    activity: {
+      kind: 'thinking',
+      detail: 'new',
+      toolName: '',
+      waiting: false,
+      startedAt: 0,
+    },
+    focusText: '',
+    checklist: null,
+  };
+
+  const merged = core.mergeSubagentProgress(prev, next);
+  assert.deepEqual(merged.activity, next.activity);
+  assert.equal(merged.focusText, 'Old focus');
+  assert.deepEqual(merged.checklist, prev.checklist);
+
+  const nextWithValues = {
+    activity: null,
+    focusText: 'New focus',
+    checklist: { done: 2, total: 2, currentTitle: '', items: [] },
+  };
+  const mergedWithValues = core.mergeSubagentProgress(prev, nextWithValues);
+  assert.deepEqual(mergedWithValues.activity, prev.activity);
+  assert.equal(mergedWithValues.focusText, 'New focus');
+  assert.deepEqual(mergedWithValues.checklist, nextWithValues.checklist);
+
+  const mergedDone = core.mergeSubagentProgress(prev, { ...next, state: 'done' });
+  assert.equal(mergedDone.focusText, '');
+  assert.deepEqual(mergedDone.checklist, prev.checklist);
+  assert.deepEqual(mergedDone.activity, next.activity);
+
+  const mergedRunning = core.mergeSubagentProgress(prev, { ...next, state: 'running' });
+  assert.equal(mergedRunning.focusText, 'Old focus');
+  assert.deepEqual(core.mergeSubagentProgress(null, null), {
+    activity: null,
+    focusText: '',
+    checklist: null,
+  });
+});
+
+test('extractSubagentProgressFromSteps stops focus scanning at USER_INPUT turn boundaries', () => {
+  const stale = core.extractSubagentProgressFromSteps([
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+    toolStep('update_focus', { focus: 'First turn focus' }),
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+  ]);
+  assert.equal(stale.focusText, '');
+
+  const currentTurn = core.extractSubagentProgressFromSteps([
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+    toolStep('update_focus', { focus: 'First turn focus' }),
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+    toolStep('update_focus', { focus: 'Current turn focus' }),
+  ]);
+  assert.equal(currentTurn.focusText, 'Current turn focus');
+});
+
+test('getSubagentCardsCopy provides complete detail panel copy for all five languages', () => {
+  const detailKeys = [
+    'detailOpen',
+    'detailClose',
+    'detailRefresh',
+    'detailLoading',
+    'detailEmpty',
+    'detailTask',
+    'detailThinking',
+    'detailResponse',
+    'detailArgs',
+    'detailOutput',
+    'detailScrollBottom',
+    'detailParentJump',
+  ];
+  const languages = ['zh-CN', 'zh-TW', 'yue', 'en', 'ja'];
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+
+  for (const lang of languages) {
+    const copy = core.getSubagentCardsCopy(lang);
+    for (const key of detailKeys) {
+      assert.equal(typeof copy[key], 'string', `${lang}.${key}`);
+      assert.ok(copy[key].trim().length > 0, `${lang}.${key} should not be empty`);
+      assert.equal(emojiRe.test(copy[key]), false, `${lang}.${key} should not contain emoji`);
+    }
+  }
+  assert.equal(core.getSubagentCardsCopy('zh-CN').detailOpen, '查看详情');
+  assert.equal(core.getSubagentCardsCopy('en').detailOpen, 'View details');
+  assert.equal(core.getSubagentCardsCopy('en').detailParentJump, 'Open parent chat');
+  assert.notEqual(
+    core.getSubagentCardsCopy('zh-TW').detailClose,
+    core.getSubagentCardsCopy('yue').detailClose
+  );
+});
+
+async function flushAsync(rounds = 12) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+function detailPanelSteps() {
+  return [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000000000 },
+      userInput: {
+        userResponse: 'Investigate widget bug\nCheck parser path\nThird hidden line',
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_GENERATING',
+      metadata: { createdAt: 1700000001000 },
+      plannerResponse: {
+        thinking: 'First inspect widget.js\nThen patch parser\nLine three details',
+        toolCalls: [
+          {
+            id: 'call-1',
+            name: 'read_file',
+            argumentsJson: JSON.stringify({ Path: '/repo/src/widget.js', StartLine: 1, EndLine: 20 }),
+          },
+        ],
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: 1700000002000,
+        toolCall: {
+          id: 'call-1',
+          name: 'read_file',
+          argumentsJson: JSON.stringify({ Path: '/repo/src/widget.js' }),
+        },
+      },
+      viewFile: { absolutePathUri: 'file:///repo/src/widget.js', content: 'const widget = 1;' },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000003000 },
+      plannerResponse: {
+        response: [
+          '### Summary',
+          'Patched **widget.js** with `fix()`.',
+          '',
+          '```js',
+          'const x = "<img src=x onerror=alert(1)>";',
+          '```',
+          '',
+          '- First item',
+          '- Second item',
+          '',
+          '<script>alert(1)</script>',
+        ].join('\n'),
+      },
+    },
+  ];
+}
+
+test('renderer opens detail panel on card click with task, thinking, tool IO, rich response, and close controls', async (t) => {
+  const f = createRendererFixture(t);
+  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
+  const resolveCalls = [];
+  f.runtime.resolveTrajectoryPayload = async (id, summaryObj, hooks, opts) => {
+    resolveCalls.push({ id, summaryObj, hooks, opts });
+    return { response: { trajectory: { steps: detailPanelSteps() } } };
+  };
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, { parent: 'p1', role: 'Detail Worker', createdTime: f.clock.now - 2000, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+
+  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
+  assert.ok(card());
+  assert.equal(card().getAttribute('tabindex'), '0');
+  assert.equal(card().getAttribute('title'), '查看详情');
+
+  card().click();
+  await flushAsync();
+
+  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
+  assert.equal(card().classList.contains('is-selected'), true);
+  assert.equal(card().getAttribute('aria-expanded'), 'true');
+  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
+  assert.equal(dock.classList.contains('has-detail'), true);
+  const detail = dock.querySelector('.ag-cs-subagent-detail');
+  assert.ok(detail);
+  assert.ok(dock.querySelector('.ag-cs-subagent-rail'));
+
+  assert.equal(resolveCalls.length, 1);
+  assert.equal(resolveCalls[0].id, 'sub-a');
+  assert.ok(resolveCalls[0].summaryObj);
+  assert.equal(resolveCalls[0].opts.allowTempStream, true);
+  assert.equal(resolveCalls[0].opts.fastProviderOnly, true);
+  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /4/);
+  assert.match(detail.querySelector('.ag-cs-subagent-detail-steps').textContent, /4/);
+
+  const task = detail.querySelector('.ag-cs-subagent-task');
+  assert.ok(task);
+  assert.equal(detail.querySelector('.ag-cs-subagent-task-label').textContent, '任务指令');
+  assert.match(task.querySelector('.ag-cs-subagent-task-body').textContent, /Investigate widget bug/);
+  assert.doesNotMatch(task.querySelector('.ag-cs-subagent-task-body').textContent, /Third hidden line/);
+  detail.querySelector('.ag-cs-subagent-task-head').click();
+  assert.match(detail.querySelector('.ag-cs-subagent-task-body').textContent, /Third hidden line/);
+
+  const think = detail.querySelector('.ag-cs-subagent-think');
+  assert.ok(think);
+  assert.equal(think.classList.contains('is-active'), true);
+  assert.equal(detail.querySelector('.ag-cs-subagent-think-label').textContent, '思考过程');
+  assert.equal(detail.querySelector('.ag-cs-subagent-think-preview').textContent, 'First inspect widget.js');
+  const thinkBody = () => detail.querySelector('.ag-cs-subagent-think-body');
+  assert.ok(thinkBody());
+  assert.match(thinkBody().textContent, /Line three details/);
+  detail.querySelector('.ag-cs-subagent-think-head').click();
+  assert.equal(thinkBody(), null);
+  detail.querySelector('.ag-cs-subagent-think-head').click();
+  assert.ok(thinkBody());
+  assert.match(thinkBody().textContent, /Line three details/);
+
+  const step = detail.querySelector('.ag-cs-subagent-step');
+  assert.ok(step);
+  assert.equal(step.querySelector('.ag-cs-subagent-step-action').textContent, '读取文件');
+  assert.match(step.querySelector('.ag-cs-subagent-step-detail').textContent, /widget\.js/);
+  assert.equal(step.querySelector('.ag-cs-subagent-step-io'), null);
+  step.querySelector('.ag-cs-subagent-step-head').click();
+  const io = detail.querySelector('.ag-cs-subagent-step-io');
+  assert.ok(io);
+  assert.match(io.querySelector('.ag-cs-subagent-step-args pre').textContent, /Path: \/repo\/src\/widget\.js/);
+  assert.match(io.querySelector('.ag-cs-subagent-step-output pre').textContent, /const widget = 1;/);
+
+  const response = detail.querySelector('.ag-cs-subagent-response');
+  assert.ok(response);
+  assert.equal(response.querySelector('.ag-cs-subagent-md-heading').textContent, 'Summary');
+  assert.equal(response.querySelector('.ag-cs-subagent-md-strong').textContent, 'widget.js');
+  assert.equal(response.querySelector('.ag-cs-subagent-md-code-inline').textContent, 'fix()');
+  assert.equal(response.querySelector('.ag-cs-subagent-md-code').textContent, 'const x = "<img src=x onerror=alert(1)>";');
+  assert.equal(response.querySelectorAll('.ag-cs-subagent-md-item').length, 2);
+  assert.equal(response.querySelectorAll('.ag-cs-subagent-md-item')[0].textContent, 'First item');
+  assert.match(response.textContent, /<script>alert\(1\)<\/script>/);
+  assert.equal(response.querySelectorAll('script').length, 0);
+  assert.equal(response.querySelectorAll('img').length, 0);
+  assert.equal(response.querySelectorAll('ul').length, 0);
+  assert.equal(response.querySelectorAll('li').length, 0);
+
+  const stream = detail.querySelector('.ag-cs-subagent-stream');
+  assert.ok(stream);
+  stream.scrollHeight = 400;
+  stream.clientHeight = 100;
+  stream.scrollTop = 0;
+  stream.dispatch('scroll');
+  const jump = detail.querySelector('.ag-cs-subagent-jump-bottom');
+  assert.equal(jump.hidden, false);
+  jump.click();
+  assert.equal(stream.scrollTop, 400);
+  assert.equal(jump.hidden, true);
+
+  detail.querySelector('.ag-cs-subagent-detail-close').click();
+  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
+  assert.equal(card().classList.contains('is-selected'), false);
+  assert.equal(dock.classList.contains('has-detail'), false);
+
+  card().click();
+  await flushAsync();
+  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
+  card().click();
+  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
+});
+
+test('renderer fetches full trajectory via getCascadeTrajectory on inspect, shows loading/empty, and updates live steps', async (t) => {
+  const f = createRendererFixture(t);
+  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
+  const svcCalls = [];
+  let pendingResolve = null;
+  const firstSteps = detailPanelSteps();
+  f.svc.getCascadeTrajectory = ({ cascadeId }) => {
+    svcCalls.push(cascadeId);
+    return new Promise((resolve) => {
+      pendingResolve = resolve;
+    });
+  };
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, { parent: 'p1', role: 'Trajectory Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(svcCalls.length, 0);
+
+  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
+  card().click();
+  await flushAsync();
+  const detail = () => f.env.document.querySelector('.ag-cs-subagent-detail');
+  assert.equal(svcCalls[0], 'sub-a');
+  assert.ok(detail());
+  assert.equal(detail().querySelector('.ag-cs-subagent-detail-loading').textContent, '正在加载执行过程…');
+
+  pendingResolve({ response: { trajectory: { steps: firstSteps } } });
+  await flushAsync();
+  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /4/);
+  assert.ok(detail().querySelector('.ag-cs-subagent-task'));
+  assert.equal(detail().querySelector('.ag-cs-subagent-detail-loading'), null);
+
+  f.providers.delete('sub-a');
+  const updatedSteps = [
+    ...firstSteps,
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000004000 },
+      plannerResponse: { response: 'Updated final reply' },
+    },
+  ];
+  f.svc.getCascadeTrajectory = async ({ cascadeId }) => {
+    svcCalls.push(cascadeId);
+    return { response: { trajectory: { steps: updatedSteps } } };
+  };
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, {
+      parent: 'p1',
+      role: 'Trajectory Worker',
+      createdTime: f.clock.now - 1000,
+      stepCount: 5,
+      lastModifiedTime: '2026-11-25T02:00:09Z',
+    }),
+  });
+  f.api.syncSubagentCards();
+  f.advance(180);
+  await flushAsync();
+  assert.ok(svcCalls.length >= 2);
+  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /5/);
+  assert.match(detail().querySelector('.ag-cs-subagent-stream').textContent, /Updated final reply/);
+
+  const emptyCardId = 'sub-empty';
+  f.providers.set(emptyCardId, { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
+  f.svc.getCascadeTrajectory = async ({ cascadeId }) => {
+    svcCalls.push(cascadeId);
+    return { response: { trajectory: { steps: [] } } };
+  };
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, {
+      parent: 'p1',
+      role: 'Trajectory Worker',
+      createdTime: f.clock.now - 1000,
+      stepCount: 5,
+    }),
+    [emptyCardId]: subSummary(2, { parent: 'p1', role: 'Empty Worker', createdTime: f.clock.now - 500, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+  const emptyCard = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-empty"]');
+  emptyCard().click();
+  await flushAsync();
+  assert.equal(detail().querySelector('.ag-cs-subagent-detail-empty').textContent, '暂无可展示的执行步骤');
+});
+
+test('renderer pauses expiry while inspecting detail and Escape closes detail and restores expiry', async (t) => {
+  const f = createRendererFixture(t);
+  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
+  const base = { p1: { status: 2, annotations: { title: 'Main Chat' } } };
+  f.setSummaries({
+    ...base,
+    'sub-a': subSummary(2, { parent: 'p1', role: 'Paused Worker', createdTime: f.clock.now - 1000 }),
+  });
+  f.api.syncSubagentCards();
+  f.setSummaries({
+    ...base,
+    'sub-a': subSummary(1, { parent: 'p1', role: 'Paused Worker', createdTime: f.clock.now - 1000 }),
+  });
+  f.api.syncSubagentCards();
+  await flushAsync();
+
+  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
+  assert.ok(card());
+  card().click();
+  await flushAsync();
+  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
+  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
+
+  f.advance(20000);
+  await flushAsync();
+  assert.ok(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]'), 'inspected card must survive past linger');
+  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
+  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
+
+  f.env.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]'), null);
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
+  assert.equal(f.env.document.listenerCount('keydown'), 0);
+});
+
+test('renderer runs a single final trajectory fetch on terminal transition and clears progressbar role outside checklist mode', async (t) => {
+  const f = createRendererFixture(t);
+  const checklistSteps = [
+    toolStep('update_steps', {
+      steps: [
+        { title: 'Read', status: 'done' },
+        { title: 'Patch', status: 'in_progress' },
+      ],
+    }),
+    toolStep('run_command', { toolSummary: 'Run tests' }, { status: 'CORTEX_STEP_STATUS_RUNNING' }),
+  ];
+  f.providers.set('with-checklist', { getState: () => ({ trajectorySlice: { stepsInSlice: checklistSteps } }) });
+  f.providers.set('plain', {
+    getState: () => ({
+      trajectorySlice: {
+        stepsInSlice: [toolStep('run_command', { toolSummary: 'Plain command' }, { status: 'CORTEX_STEP_STATUS_RUNNING' })],
+      },
+    }),
+  });
+  const resolveCalls = [];
+  const finalSteps = [
+    ...checklistSteps,
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: 1700000005000 },
+      plannerResponse: { response: 'Final reply retained' },
+    },
+  ];
+  f.runtime.resolveTrajectoryPayload = async (id) => {
+    resolveCalls.push(id);
+    if (id === 'plain') {
+      return {
+        response: {
+          trajectory: {
+            steps: [toolStep('run_command', { toolSummary: 'Plain command' }, { status: 'CORTEX_STEP_STATUS_DONE' })],
+          },
+        },
+      };
+    }
+    return { response: { trajectory: { steps: finalSteps } } };
+  };
+  const base = { p1: { status: 2, annotations: { title: 'Main Chat' } } };
+  f.setSummaries({
+    ...base,
+    'with-checklist': subSummary(2, { parent: 'p1', role: 'Checklist Worker', createdTime: f.clock.now - 2000, stepCount: 2 }),
+    plain: subSummary(2, { parent: 'p1', role: 'Plain Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+
+  const cardOf = (id) => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="' + id + '"]');
+  const checklistBar = cardOf('with-checklist').querySelector('.ag-cs-subagent-bar');
+  assert.equal(checklistBar.getAttribute('data-mode'), 'checklist');
+  assert.equal(checklistBar.getAttribute('role'), 'progressbar');
+  const plainBar = cardOf('plain').querySelector('.ag-cs-subagent-bar');
+  assert.equal(plainBar.classList.contains('is-indeterminate'), true);
+  assert.equal(plainBar.getAttribute('role'), null);
+
+  // Still within the 1.5s throttle window: terminal transition must force one final fetch.
+  f.setSummaries({
+    ...base,
+    'with-checklist': subSummary(1, { parent: 'p1', role: 'Checklist Worker', createdTime: f.clock.now - 2000, stepCount: 2 }),
+    plain: subSummary(1, { parent: 'p1', role: 'Plain Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+  await flushAsync();
+  assert.deepEqual([...resolveCalls].sort(), ['plain', 'with-checklist']);
+  assert.match(cardOf('with-checklist').querySelector('.ag-cs-subagent-steps').textContent, /3/);
+  assert.equal(cardOf('with-checklist').querySelector('.ag-cs-subagent-bar').getAttribute('role'), 'progressbar');
+
+  f.api.syncSubagentCards();
+  await flushAsync();
+  assert.equal(resolveCalls.length, 2, 'final fetch must be deduped to one call per card');
+
+  cardOf('with-checklist').click();
+  await flushAsync();
+  const detail = f.env.document.querySelector('.ag-cs-subagent-detail');
+  assert.ok(detail);
+  assert.equal(detail.querySelector('.ag-cs-subagent-detail-checklist').hidden, false);
+  assert.equal(detail.querySelector('.ag-cs-subagent-detail-bar-count').textContent, '1/2');
+  assert.match(detail.querySelector('.ag-cs-subagent-stream').textContent, /Final reply retained/);
+
+  const plainAfter = cardOf('plain').querySelector('.ag-cs-subagent-bar');
+  assert.equal(plainAfter.classList.contains('is-indeterminate') || plainAfter.classList.contains('is-done'), true);
+  assert.equal(plainAfter.getAttribute('role'), null);
+});
+
+test('renderer reuses detail stream DOM nodes across syncs when timeline is unchanged', async (t) => {
+  const f = createRendererFixture(t);
+  const steps = detailPanelSteps();
+  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: steps } }) });
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, { parent: 'p1', role: 'Stable Worker', createdTime: f.clock.now - 1000, stepCount: steps.length }),
+  });
+  f.api.syncSubagentCards();
+
+  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
+  card().click();
+  await flushAsync();
+  const detail = () => f.env.document.querySelector('.ag-cs-subagent-detail');
+  const stream = detail().querySelector('.ag-cs-subagent-stream');
+  const firstBlock = stream.firstElementChild;
+  assert.ok(firstBlock);
+  firstBlock.__selectionMarker = 'keep';
+
+  f.api.syncSubagentCards();
+  f.api.syncSubagentCards();
+  assert.equal(detail().querySelector('.ag-cs-subagent-stream'), stream);
+  assert.equal(stream.firstElementChild, firstBlock);
+  assert.equal(stream.firstElementChild.__selectionMarker, 'keep');
+});
+
+test('teardownSubagentCards removes detail panel, keydown listener, and inspect state', async (t) => {
+  const f = createRendererFixture(t);
+  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
+  f.runtime.resolveTrajectoryPayload = async () => ({ response: { trajectory: { steps: detailPanelSteps() } } });
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'sub-a': subSummary(2, { parent: 'p1', role: 'Cleanup Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(f.env.document.listenerCount('keydown'), 1);
+
+  const card = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
+  card.click();
+  await flushAsync();
+  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
+  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
+  assert.equal(f.env.document.listenerCount('keydown'), 1);
+
+  f.api.teardownSubagentCards();
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
+  assert.equal(f.env.document.listenerCount('keydown'), 0);
+  assert.equal(f.env.window.listenerCount('resize'), 0);
+  assert.equal(f.timers.size, 0);
+  assert.deepEqual(f.api.getSubagentCardsState(), {
+    mounted: false,
+    collapsed: false,
+    count: 0,
+    runningCount: 0,
+    inspectedId: '',
+  });
+  f.env.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
 });

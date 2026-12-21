@@ -4,6 +4,7 @@
 })(function createSubagentCards(runtime) {
   const TICK_INTERVAL_MS = 1000;
   const PROGRESS_MIN_INTERVAL_MS = 1500;
+  const BACKGROUND_FETCH_DELAY_MS = 180;
   const PROGRESS_MAX_CONCURRENT = 2;
   const PROGRESS_TIMEOUT_MS = 2500;
   const DOCK_TOP_PX = 56;
@@ -34,6 +35,12 @@
   let dockEl = null;
   let headEl = null;
   let listEl = null;
+  let railEl = null;
+  let detailEl = null;
+  let detailHeadEl = null;
+  let detailChecklistEl = null;
+  let detailStreamEl = null;
+  let detailJumpBtn = null;
   let pulseEl = null;
   let titleEl = null;
   let countEl = null;
@@ -52,11 +59,22 @@
   let tickTimer = null;
   let resizeHandler = null;
   let resizeAttached = false;
+  let keydownHandler = null;
+  let keydownAttached = false;
   let lifecycleGen = 0;
   let progressFetchState = new Map();
   let inFlightProgress = new Map();
   let pendingProgressJobs = [];
+  const pendingBackgroundTimers = new Map();
   let activeProgressRequests = 0;
+  let inspectedId = '';
+  let streamFollowBottom = true;
+  let detailExpandGen = 0;
+  let lastDetailStreamSig = '';
+  const expandedDetailKeys = new Set();
+  const collapsedDetailKeys = new Set();
+  const cardPrevStates = new Map();
+  const finalFetchDone = new Set();
   const pausedIds = new Set();
 
   function getCore() {
@@ -123,7 +141,22 @@
       collapse: '收起',
       currentConversation: '当前会话',
       backgroundConversation: '后台会话',
+      parentLabel: '父会话',
+      parentPrefix: '来自',
       untitledParent: '未命名会话',
+      progressLabel: '进度',
+      detailOpen: '查看详情',
+      detailClose: '关闭详情',
+      detailRefresh: '刷新',
+      detailLoading: '正在加载执行过程…',
+      detailEmpty: '暂无可展示的执行步骤',
+      detailTask: '任务指令',
+      detailThinking: '思考过程',
+      detailResponse: '执行回复',
+      detailArgs: '参数',
+      detailOutput: '输出',
+      detailScrollBottom: '回到底部',
+      detailParentJump: '前往所属会话',
     };
   }
 
@@ -274,6 +307,7 @@
     el.className = 'ag-cs-subagent-card';
     el.setAttribute('data-subagent-id', id);
     el.setAttribute('role', 'group');
+    el.setAttribute('tabindex', '0');
 
     const top = doc.createElement('div');
     top.className = 'ag-cs-subagent-card-top';
@@ -387,14 +421,21 @@
       pausedIds.delete(id);
       if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
     });
+    el.addEventListener('click', () => {
+      toggleInspectCard(id);
+    });
+    el.addEventListener('keydown', (ev) => {
+      if (!ev) return;
+      const key = ev.key || '';
+      if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return;
+      if (ev.target && ev.target !== el) return;
+      if (typeof ev.preventDefault === 'function') ev.preventDefault();
+      toggleInspectCard(id);
+    });
     pinBtn.addEventListener('click', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
-      if (!card) return;
-      card.pinned = !card.pinned;
-      if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
-      else updateCardEl(rec, card, Date.now(), getCopy());
+      togglePinCard(id);
     });
     dismissBtn.addEventListener('click', (ev) => {
       if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -402,6 +443,7 @@
       const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
       if (!card) return;
       card.dismissed = true;
+      if (inspectedId === id) clearInspectState();
       if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
       else {
         try { rec.el.remove(); } catch {}
@@ -411,9 +453,9 @@
       }
     });
     parentRow.addEventListener('click', (ev) => {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
       const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
       if (!card || !card.parentConversationId) return;
-      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
       jumpToParentConversation(card);
     });
 
@@ -448,6 +490,15 @@
     el.setAttribute('data-state', state);
     if (card.pinned) el.classList.add('is-pinned');
     else el.classList.remove('is-pinned');
+    const selected = Boolean(inspectedId) && inspectedId === rec.id;
+    if (selected) el.classList.add('is-selected');
+    else el.classList.remove('is-selected');
+    el.setAttribute('aria-expanded', selected ? 'true' : 'false');
+    const detailHint = copySafe.detailOpen || '';
+    if (detailHint) {
+      el.title = detailHint;
+      el.setAttribute('title', detailHint);
+    }
     rec.dot.setAttribute('data-state', state);
     rec.title.textContent = card.title || '';
     rec.title.title = card.title || '';
@@ -518,6 +569,7 @@
       setHiddenFlag(rec.barMeta, false);
     } else {
       rec.bar.removeAttribute('data-mode');
+      rec.bar.removeAttribute('role');
       rec.bar.removeAttribute('aria-valuemin');
       rec.bar.removeAttribute('aria-valuemax');
       rec.bar.removeAttribute('aria-valuenow');
@@ -537,9 +589,13 @@
       setHiddenFlag(rec.barMeta, true);
     }
 
-    const stepCount = Number.isFinite(Number(card.stepCount)) && Number(card.stepCount) > 0
+    const summaryStepCount = Number.isFinite(Number(card.stepCount)) && Number(card.stepCount) > 0
       ? Math.floor(Number(card.stepCount))
       : 0;
+    const liveStepCount = Number.isFinite(Number(card.liveStepCount)) && Number(card.liveStepCount) > 0
+      ? Math.floor(Number(card.liveStepCount))
+      : 0;
+    const stepCount = Math.max(summaryStepCount, liveStepCount);
     rec.stepsEl.textContent = formatStepsLabel(langSafe, stepCount);
     const startedAt = Number.isFinite(Number(card.startedAtMs))
       ? Number(card.startedAtMs)
@@ -629,6 +685,718 @@
     dockEl.setAttribute('aria-label', copy.title + (runningCount > 0 ? ' · ' + runningCount + ' ' + copy.states.running : ''));
   }
 
+  function clearChildren(el) {
+    if (!el || !el.children) return;
+    for (let i = el.children.length - 1; i >= 0; i -= 1) {
+      try { el.removeChild(el.children[i]); } catch {}
+    }
+  }
+
+  function createEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = String(text);
+    return el;
+  }
+
+  function getRenderedStepCount(card) {
+    const summaryCount = Number.isFinite(Number(card && card.stepCount)) && Number(card.stepCount) > 0
+      ? Math.floor(Number(card.stepCount))
+      : 0;
+    const liveCount = Number.isFinite(Number(card && card.liveStepCount)) && Number(card.liveStepCount) > 0
+      ? Math.floor(Number(card.liveStepCount))
+      : 0;
+    return Math.max(summaryCount, liveCount);
+  }
+
+  function isItemExpanded(key, defaultExpanded) {
+    if (!key) return Boolean(defaultExpanded);
+    if (expandedDetailKeys.has(key)) return true;
+    if (collapsedDetailKeys.has(key)) return false;
+    return Boolean(defaultExpanded);
+  }
+
+  function toggleDetailItem(key, currentExpanded) {
+    if (!key) return;
+    if (!currentExpanded) {
+      expandedDetailKeys.add(key);
+      collapsedDetailKeys.delete(key);
+    } else {
+      expandedDetailKeys.delete(key);
+      collapsedDetailKeys.add(key);
+    }
+    detailExpandGen += 1;
+    renderDetailPanel();
+  }
+
+  function bindDetailToggle(wrap, head, key, expanded, ignoreSelector) {
+    const handler = (ev) => {
+      if (ignoreSelector && ev && ev.target && typeof ev.target.closest === 'function') {
+        const ignored = ev.target.closest(ignoreSelector);
+        if (ignored && ignored !== wrap) return;
+      }
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      toggleDetailItem(key, expanded);
+    };
+    if (head && head !== wrap) head.addEventListener('click', handler);
+    if (wrap) wrap.addEventListener('click', handler);
+  }
+
+  function summarizeTaskText(text) {
+    const raw = String(text == null ? '' : text);
+    const lines = raw.split(/\r?\n/);
+    const head = lines.slice(0, 2).join('\n').trim();
+    if (lines.length > 2) return head ? head + '\n…' : '…';
+    return head;
+  }
+
+  function getThinkingPreview(item) {
+    if (typeof item.preview === 'string' && item.preview.trim()) return item.preview.trim();
+    const lines = String(item.text || '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i].trim();
+      if (line) return line.slice(0, 96);
+    }
+    return '';
+  }
+
+  function appendInlineRichText(parent, text) {
+    const doc = document;
+    const source = String(text == null ? '' : text);
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = re.exec(source))) {
+      if (match.index > lastIndex) {
+        parent.appendChild(doc.createTextNode(source.slice(lastIndex, match.index)));
+      }
+      const token = match[0];
+      if (token.charAt(0) === '`') {
+        const code = doc.createElement('code');
+        code.className = 'ag-cs-subagent-md-code-inline';
+        code.textContent = token.slice(1, -1);
+        parent.appendChild(code);
+      } else {
+        const strong = doc.createElement('strong');
+        strong.className = 'ag-cs-subagent-md-strong';
+        strong.textContent = token.slice(2, -2);
+        parent.appendChild(strong);
+      }
+      lastIndex = match.index + token.length;
+    }
+    if (lastIndex < source.length) {
+      parent.appendChild(doc.createTextNode(source.slice(lastIndex)));
+    }
+  }
+
+  function renderRichResponse(container, text) {
+    const doc = document;
+    const lines = String(text == null ? '' : text).split(/\r?\n/);
+    let paragraphLines = [];
+    let i = 0;
+    const flushParagraph = () => {
+      if (paragraphLines.length === 0) return;
+      const para = doc.createElement('div');
+      para.className = 'ag-cs-subagent-md-para';
+      appendInlineRichText(para, paragraphLines.join('\n'));
+      container.appendChild(para);
+      paragraphLines = [];
+    };
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^\s{0,3}```/.test(line)) {
+        flushParagraph();
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !/^\s{0,3}```/.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        const pre = doc.createElement('pre');
+        pre.className = 'ag-cs-subagent-md-code';
+        const code = doc.createElement('code');
+        code.textContent = codeLines.join('\n');
+        pre.appendChild(code);
+        container.appendChild(pre);
+        continue;
+      }
+      const headingMatch = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
+      if (headingMatch) {
+        flushParagraph();
+        const heading = doc.createElement('div');
+        heading.className = 'ag-cs-subagent-md-heading';
+        appendInlineRichText(heading, headingMatch[1]);
+        container.appendChild(heading);
+        i += 1;
+        continue;
+      }
+      const itemMatch = /^\s{0,3}(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+      if (itemMatch) {
+        flushParagraph();
+        const itemEl = doc.createElement('div');
+        itemEl.className = 'ag-cs-subagent-md-item';
+        appendInlineRichText(itemEl, itemMatch[1]);
+        container.appendChild(itemEl);
+        i += 1;
+        continue;
+      }
+      if (!line.trim()) {
+        flushParagraph();
+        i += 1;
+        continue;
+      }
+      paragraphLines.push(line);
+      i += 1;
+    }
+    flushParagraph();
+  }
+
+  function buildDetailTaskBlock(item, copy) {
+    const key = String(item.id || 'task:' + (item.stepIndex != null ? item.stepIndex : ''));
+    const expanded = isItemExpanded(key, false);
+    const wrap = createEl('div', 'ag-cs-subagent-task' + (expanded ? ' is-expanded' : ''));
+    const head = createEl('button', 'ag-cs-subagent-task-head');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    head.appendChild(createEl('span', 'ag-cs-subagent-task-label', copy.detailTask || ''));
+    head.appendChild(createEl('span', 'ag-cs-subagent-task-arrow', expanded ? '▾' : '▸'));
+    const body = createEl(
+      'div',
+      'ag-cs-subagent-task-body',
+      expanded ? String(item.text || '') : summarizeTaskText(item.text)
+    );
+    wrap.appendChild(head);
+    wrap.appendChild(body);
+    bindDetailToggle(wrap, head, key, expanded);
+    return wrap;
+  }
+
+  function buildDetailThinkingBlock(item, copy, defaultExpanded) {
+    const key = String(item.id || 'thinking:' + (item.stepIndex != null ? item.stepIndex : ''));
+    const expanded = isItemExpanded(key, defaultExpanded);
+    const wrap = createEl(
+      'div',
+      'ag-cs-subagent-think' + (expanded ? ' is-expanded' : '') + (item.active ? ' is-active' : '')
+    );
+    const head = createEl('button', 'ag-cs-subagent-think-head');
+    head.type = 'button';
+    head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    head.appendChild(createEl('span', 'ag-cs-subagent-think-label', copy.detailThinking || ''));
+    const previewText = getThinkingPreview(item);
+    const preview = createEl('span', 'ag-cs-subagent-think-preview', previewText);
+    preview.title = previewText;
+    head.appendChild(preview);
+    head.appendChild(createEl('span', 'ag-cs-subagent-think-arrow', expanded ? '▾' : '▸'));
+    wrap.appendChild(head);
+    if (expanded) {
+      wrap.appendChild(createEl('div', 'ag-cs-subagent-think-body', item.text || ''));
+    }
+    bindDetailToggle(wrap, head, key, expanded);
+    return wrap;
+  }
+
+  function buildDetailToolBlock(item, copy) {
+    const key = String(item.id || 'tool:' + (item.stepIndex != null ? item.stepIndex : ''));
+    const argsPreview = typeof item.argsPreview === 'string' ? item.argsPreview : '';
+    const outputPreview = typeof item.outputPreview === 'string' ? item.outputPreview : '';
+    const hasIo = Boolean(argsPreview || outputPreview);
+    const expanded = hasIo && isItemExpanded(key, false);
+    const status = item.status || 'done';
+    const wrap = createEl(
+      'div',
+      'ag-cs-subagent-step' + (expanded ? ' is-expanded' : '') + (hasIo ? ' is-expandable' : '')
+    );
+    wrap.setAttribute('data-status', status);
+    const head = createEl(hasIo ? 'button' : 'div', 'ag-cs-subagent-step-head');
+    if (hasIo) {
+      head.type = 'button';
+      head.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+    const markText = status === 'done'
+      ? '✓'
+      : status === 'error'
+        ? '✕'
+        : status === 'running'
+          ? '●'
+          : '○';
+    const mark = createEl('span', 'ag-cs-subagent-step-mark', markText);
+    mark.setAttribute('data-status', status);
+    const actionKind = item.activityKind || 'tool';
+    const actionLabel = (copy.activity && copy.activity[actionKind]) || actionKind;
+    const detailText = item.detail || item.toolName || '';
+    const detail = createEl('span', 'ag-cs-subagent-step-detail', detailText);
+    detail.title = detailText;
+    head.appendChild(mark);
+    head.appendChild(createEl('span', 'ag-cs-subagent-step-action', actionLabel));
+    head.appendChild(detail);
+    if (hasIo) head.appendChild(createEl('span', 'ag-cs-subagent-step-arrow', expanded ? '▾' : '▸'));
+    wrap.appendChild(head);
+    if (hasIo && expanded) {
+      const io = createEl('div', 'ag-cs-subagent-step-io');
+      if (argsPreview) {
+        const argsSec = createEl('div', 'ag-cs-subagent-step-args');
+        argsSec.appendChild(createEl('div', 'ag-cs-subagent-step-io-label', copy.detailArgs || ''));
+        argsSec.appendChild(createEl('pre', 'ag-cs-subagent-pre', argsPreview));
+        io.appendChild(argsSec);
+      }
+      if (outputPreview) {
+        const outSec = createEl('div', 'ag-cs-subagent-step-output');
+        outSec.appendChild(createEl('div', 'ag-cs-subagent-step-io-label', copy.detailOutput || ''));
+        outSec.appendChild(createEl('pre', 'ag-cs-subagent-pre', outputPreview));
+        io.appendChild(outSec);
+      }
+      wrap.appendChild(io);
+    }
+    if (hasIo) bindDetailToggle(wrap, head, key, expanded, '.ag-cs-subagent-step-io, .ag-cs-subagent-pre');
+    return wrap;
+  }
+
+  function buildDetailResponseBlock(item, copy) {
+    const wrap = createEl('div', 'ag-cs-subagent-response' + (item.active ? ' is-active' : ''));
+    if (copy && copy.detailResponse) wrap.setAttribute('aria-label', copy.detailResponse);
+    renderRichResponse(wrap, item.text || '');
+    return wrap;
+  }
+
+  function updateJumpButtonVisibility(copy) {
+    if (!detailJumpBtn) return;
+    const copySafe = copy || getCopy();
+    const label = copySafe.detailScrollBottom || '';
+    detailJumpBtn.textContent = label;
+    detailJumpBtn.title = label;
+    detailJumpBtn.setAttribute('aria-label', label);
+    setHiddenFlag(detailJumpBtn, streamFollowBottom);
+  }
+
+  function onDetailStreamScroll() {
+    if (!detailStreamEl) return;
+    const scrollHeight = Number(detailStreamEl.scrollHeight) || 0;
+    const clientHeight = Number(detailStreamEl.clientHeight) || 0;
+    const scrollTop = Number(detailStreamEl.scrollTop) || 0;
+    const distance = scrollHeight - scrollTop - clientHeight;
+    streamFollowBottom = distance <= 40;
+    updateJumpButtonVisibility();
+  }
+
+  function onJumpBottomClick(ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    streamFollowBottom = true;
+    if (detailStreamEl) {
+      const scrollHeight = Number(detailStreamEl.scrollHeight);
+      detailStreamEl.scrollTop = Number.isFinite(scrollHeight) && scrollHeight > 0 ? scrollHeight : 0;
+    }
+    updateJumpButtonVisibility();
+  }
+
+  function ensureDetailDom() {
+    if (!dockEl) return null;
+    if (detailEl && detailEl.parentElement === dockEl) return detailEl;
+    if (detailEl) {
+      try { detailEl.remove(); } catch {}
+    }
+    const doc = document;
+    const detail = doc.createElement('div');
+    detail.className = 'ag-cs-subagent-detail';
+    detail.setAttribute('role', 'region');
+    const head = doc.createElement('div');
+    head.className = 'ag-cs-subagent-detail-head';
+    const checklist = doc.createElement('div');
+    checklist.className = 'ag-cs-subagent-detail-checklist';
+    const stream = doc.createElement('div');
+    stream.className = 'ag-cs-subagent-stream';
+    stream.addEventListener('scroll', onDetailStreamScroll);
+    const jump = doc.createElement('button');
+    jump.type = 'button';
+    jump.className = 'ag-cs-subagent-jump-bottom';
+    jump.addEventListener('click', onJumpBottomClick);
+    detail.appendChild(head);
+    detail.appendChild(checklist);
+    detail.appendChild(stream);
+    detail.appendChild(jump);
+    if (railEl && railEl.parentElement === dockEl) {
+      if (typeof dockEl.insertBefore === 'function') {
+        dockEl.insertBefore(detail, railEl);
+      } else {
+        try { dockEl.removeChild(railEl); } catch {}
+        dockEl.appendChild(detail);
+        dockEl.appendChild(railEl);
+      }
+    } else {
+      dockEl.appendChild(detail);
+    }
+    detailEl = detail;
+    detailHeadEl = head;
+    detailChecklistEl = checklist;
+    detailStreamEl = stream;
+    detailJumpBtn = jump;
+    streamFollowBottom = true;
+    updateJumpButtonVisibility();
+    return detail;
+  }
+
+  function removeDetailDom() {
+    if (detailStreamEl && typeof detailStreamEl.removeEventListener === 'function') {
+      try { detailStreamEl.removeEventListener('scroll', onDetailStreamScroll); } catch {}
+    }
+    if (detailJumpBtn && typeof detailJumpBtn.removeEventListener === 'function') {
+      try { detailJumpBtn.removeEventListener('click', onJumpBottomClick); } catch {}
+    }
+    if (detailEl) {
+      try { detailEl.remove(); } catch {}
+    }
+    detailEl = null;
+    detailHeadEl = null;
+    detailChecklistEl = null;
+    detailStreamEl = null;
+    detailJumpBtn = null;
+    streamFollowBottom = true;
+    lastDetailStreamSig = '';
+  }
+
+  function renderDetailHead(card, copy, lang, now) {
+    if (!detailHeadEl) return;
+    clearChildren(detailHeadEl);
+    const state = card.state || 'done';
+    const active = isActiveCardState(state);
+
+    const row1 = createEl('div', 'ag-cs-subagent-detail-row');
+    const dot = createEl('span', 'ag-cs-subagent-detail-dot');
+    dot.setAttribute('data-state', state);
+    const title = createEl('span', 'ag-cs-subagent-detail-title', card.title || '');
+    title.title = card.title || '';
+    const statePill = createEl('span', 'ag-cs-subagent-detail-state', copy.states[state] || '');
+    statePill.setAttribute('data-state', state);
+    const actions = createEl('span', 'ag-cs-subagent-detail-actions');
+
+    const refreshBtn = createEl('button', 'ag-cs-subagent-detail-refresh', copy.detailRefresh || '');
+    refreshBtn.type = 'button';
+    refreshBtn.title = copy.detailRefresh || '';
+    refreshBtn.setAttribute('aria-label', copy.detailRefresh || '');
+    refreshBtn.addEventListener('click', (ev) => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      requestDetailRefresh(card.id);
+    });
+
+    const pinned = Boolean(card.pinned);
+    const pinLabel = pinned ? copy.unpin : copy.pin;
+    const pinBtn = createEl('button', 'ag-cs-subagent-detail-pin', pinLabel);
+    pinBtn.type = 'button';
+    pinBtn.title = pinLabel;
+    pinBtn.setAttribute('aria-label', pinLabel);
+    pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+    if (pinned) pinBtn.classList.add('is-pinned');
+    pinBtn.addEventListener('click', (ev) => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      togglePinCard(card.id);
+    });
+
+    const closeBtn = createEl('button', 'ag-cs-subagent-detail-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.title = copy.detailClose || '';
+    closeBtn.setAttribute('aria-label', copy.detailClose || '');
+    closeBtn.addEventListener('click', (ev) => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      closeInspect();
+    });
+
+    actions.appendChild(refreshBtn);
+    actions.appendChild(pinBtn);
+    actions.appendChild(closeBtn);
+    row1.appendChild(dot);
+    row1.appendChild(title);
+    row1.appendChild(statePill);
+    row1.appendChild(actions);
+
+    const row2 = createEl('div', 'ag-cs-subagent-detail-row ag-cs-subagent-detail-sub');
+    const isCurrent = Boolean(card.isCurrentConversation);
+    const scope = createEl(
+      'span',
+      'ag-cs-subagent-scope ag-cs-subagent-detail-scope ' + (isCurrent ? 'is-current' : 'is-bg'),
+      isCurrent ? copy.currentConversation : copy.backgroundConversation
+    );
+    const parentLabel = card.parentTitle || copy.untitledParent;
+    const parentBtn = createEl('button', 'ag-cs-subagent-detail-parent', parentLabel);
+    parentBtn.type = 'button';
+    parentBtn.title = card.parentConversationId ? (copy.detailParentJump || parentLabel) : parentLabel;
+    if (card.parentConversationId) parentBtn.classList.add('is-clickable');
+    parentBtn.addEventListener('click', (ev) => {
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      jumpToParentConversation(card);
+    });
+    const stepsEl = createEl(
+      'span',
+      'ag-cs-subagent-detail-steps',
+      formatStepsLabel(lang, getRenderedStepCount(card))
+    );
+    const startedAt = Number.isFinite(Number(card.startedAtMs))
+      ? Number(card.startedAtMs)
+      : (Number.isFinite(Number(card.createdAtMs)) ? Number(card.createdAtMs) : now);
+    const completedAt = Number.isFinite(Number(card.completedAt)) ? Number(card.completedAt) : now;
+    const elapsedMs = Math.max(0, (active ? now : completedAt) - startedAt);
+    const core = getCore();
+    const elapsedText = core && typeof core.formatElapsedCompact === 'function'
+      ? core.formatElapsedCompact(elapsedMs)
+      : Math.floor(elapsedMs / 1000) + 's';
+    const elapsedEl = createEl('span', 'ag-cs-subagent-detail-elapsed', elapsedText);
+
+    row2.appendChild(scope);
+    row2.appendChild(parentBtn);
+    row2.appendChild(stepsEl);
+    row2.appendChild(elapsedEl);
+    detailHeadEl.appendChild(row1);
+    detailHeadEl.appendChild(row2);
+  }
+
+  function renderDetailChecklist(card) {
+    if (!detailChecklistEl) return;
+    clearChildren(detailChecklistEl);
+    const progress = card.progress && typeof card.progress === 'object' ? card.progress : null;
+    const checklist = progress && progress.checklist && Number(progress.checklist.total) > 0
+      ? progress.checklist
+      : null;
+    if (!checklist) {
+      setHiddenFlag(detailChecklistEl, true);
+      return;
+    }
+    setHiddenFlag(detailChecklistEl, false);
+    const total = Number(checklist.total) || 0;
+    const done = Math.max(0, Math.min(total, Number(checklist.done) || 0));
+    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+    const complete = total > 0 && done >= total;
+    const bar = createEl('div', 'ag-cs-subagent-detail-bar');
+    const fill = createEl('div', 'ag-cs-subagent-detail-bar-fill' + (complete ? ' is-done' : ''));
+    fill.style.width = pct + '%';
+    bar.appendChild(fill);
+    const meta = createEl('div', 'ag-cs-subagent-detail-bar-meta');
+    const countEl = createEl('span', 'ag-cs-subagent-detail-bar-count', done + '/' + total);
+    const currentTitle = typeof checklist.currentTitle === 'string' ? checklist.currentTitle : '';
+    const titleEl = createEl('span', 'ag-cs-subagent-detail-bar-title', currentTitle);
+    titleEl.title = currentTitle;
+    meta.appendChild(countEl);
+    meta.appendChild(titleEl);
+    detailChecklistEl.appendChild(bar);
+    detailChecklistEl.appendChild(meta);
+  }
+
+  function renderDetailStream(card, copy) {
+    if (!detailStreamEl) return;
+    const stream = detailStreamEl;
+    const timeline = card.timeline;
+    const sig = [
+      card.id,
+      card.timelineVersion || 0,
+      timeline ? (timeline.items?.length ?? 0) : -1,
+      getLangSafe(),
+      detailExpandGen,
+    ].join('|');
+    const hasChildren = stream.childNodes
+      ? stream.childNodes.length > 0
+      : Boolean(stream.children && stream.children.length > 0);
+    if (hasChildren && lastDetailStreamSig === sig) {
+      updateJumpButtonVisibility(copy);
+      return;
+    }
+    lastDetailStreamSig = sig;
+    const wasFollowing = streamFollowBottom;
+    const prevScrollTop = Number(stream.scrollTop) || 0;
+    clearChildren(stream);
+    if (!timeline || !Array.isArray(timeline.items)) {
+      stream.appendChild(createEl('div', 'ag-cs-subagent-detail-loading', copy.detailLoading || ''));
+    } else if (timeline.items.length === 0) {
+      stream.appendChild(createEl('div', 'ag-cs-subagent-detail-empty', copy.detailEmpty || ''));
+    } else {
+      let lastThinkingItem = null;
+      for (let i = timeline.items.length - 1; i >= 0; i -= 1) {
+        const candidate = timeline.items[i];
+        if (candidate && candidate.kind === 'thinking') {
+          lastThinkingItem = candidate;
+          break;
+        }
+      }
+      for (let i = 0; i < timeline.items.length; i += 1) {
+        const item = timeline.items[i];
+        if (!item || typeof item !== 'object') continue;
+        let block = null;
+        if (item.kind === 'task') block = buildDetailTaskBlock(item, copy);
+        else if (item.kind === 'thinking') {
+          const defaultExpanded = lastThinkingItem === item && item.active === true;
+          block = buildDetailThinkingBlock(item, copy, defaultExpanded);
+        } else if (item.kind === 'tool') block = buildDetailToolBlock(item, copy);
+        else if (item.kind === 'response') block = buildDetailResponseBlock(item, copy);
+        if (block) stream.appendChild(block);
+      }
+    }
+    if (wasFollowing) {
+      const scrollHeight = Number(stream.scrollHeight);
+      stream.scrollTop = Number.isFinite(scrollHeight) && scrollHeight > 0 ? scrollHeight : 0;
+    } else {
+      stream.scrollTop = prevScrollTop;
+    }
+    updateJumpButtonVisibility(copy);
+  }
+
+  function renderDetailPanel() {
+    if (!inspectedId || !cardState || !cardState.cards) return;
+    const card = cardState.cards.get(inspectedId);
+    if (!card || card.dismissed) return;
+    if (!detailEl) ensureDetailDom();
+    if (!detailEl || !detailHeadEl || !detailStreamEl) return;
+    const copy = getCopy();
+    renderDetailHead(card, copy, getLangSafe(), Date.now());
+    renderDetailChecklist(card);
+    renderDetailStream(card, copy);
+  }
+
+  function syncDetailShell() {
+    if (!dockEl) return;
+    const card = inspectedId && cardState && cardState.cards ? cardState.cards.get(inspectedId) : null;
+    if (!inspectedId || !card || card.dismissed) {
+      if (inspectedId) clearInspectState();
+      else {
+        dockEl.classList.remove('has-detail');
+        removeDetailDom();
+      }
+      return;
+    }
+    dockEl.classList.add('has-detail');
+    ensureDetailDom();
+    renderDetailPanel();
+  }
+
+  function clearInspectState() {
+    inspectedId = '';
+    expandedDetailKeys.clear();
+    collapsedDetailKeys.clear();
+    streamFollowBottom = true;
+    lastDetailStreamSig = '';
+    removeDetailDom();
+    if (dockEl) {
+      dockEl.classList.remove('has-detail');
+      dockEl.removeAttribute('data-narrow');
+    }
+    if (railEl) setHiddenFlag(railEl, false);
+    for (const rec of cardEls.values()) {
+      if (!rec || !rec.el) continue;
+      rec.el.classList.remove('is-selected');
+      rec.el.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function closeInspect() {
+    if (!inspectedId && !detailEl) return;
+    clearInspectState();
+    if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
+    else {
+      const now = Date.now();
+      const copy = getCopy();
+      const lang = getLangSafe();
+      for (const [id, rec] of cardEls.entries()) {
+        const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
+        if (card) updateCardEl(rec, card, now, copy, lang);
+      }
+      positionSubagentDock();
+    }
+  }
+
+  function requestDetailRefresh(id) {
+    const targetId = String(id || '');
+    if (!targetId || !cardState || !cardState.cards) return;
+    const card = cardState.cards.get(targetId);
+    if (!card) return;
+    enqueueProgressJob(targetId, 'refresh:' + Date.now(), card.stepCount, Date.now(), {
+      full: true,
+      terminal: true,
+    });
+  }
+
+  function togglePinCard(id) {
+    const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
+    if (!card) return;
+    card.pinned = !card.pinned;
+    if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
+    else {
+      const rec = cardEls.get(id);
+      if (rec) updateCardEl(rec, card, Date.now(), getCopy());
+      renderDetailPanel();
+      positionSubagentDock();
+    }
+  }
+
+  function openInspect(id) {
+    const targetId = String(id || '');
+    if (!targetId) return;
+    const card = cardState && cardState.cards ? cardState.cards.get(targetId) : null;
+    if (!card) return;
+    if (inspectedId !== targetId) {
+      inspectedId = targetId;
+      expandedDetailKeys.clear();
+      collapsedDetailKeys.clear();
+      streamFollowBottom = true;
+      lastDetailStreamSig = '';
+    }
+    if (lastSummariesAvailable) reconcileAndRender(lastSummaries, lastActiveConversationId);
+    else {
+      ensureDockDom();
+      ensureDetailDom();
+      if (dockEl) dockEl.classList.add('has-detail');
+      renderDetailPanel();
+      positionSubagentDock();
+    }
+    enqueueProgressJob(targetId, 'inspect:' + Date.now(), card.stepCount, Date.now(), {
+      full: true,
+      terminal: true,
+    });
+  }
+
+  function toggleInspectCard(id) {
+    const targetId = String(id || '');
+    if (!targetId) return;
+    if (inspectedId === targetId) {
+      closeInspect();
+      return;
+    }
+    openInspect(targetId);
+  }
+
+  function onDocumentKeydown(ev) {
+    if (!ev) return;
+    const key = ev.key || '';
+    if (key !== 'Escape' && key !== 'Esc' && ev.keyCode !== 27) return;
+    if (!inspectedId) return;
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    closeInspect();
+  }
+
+  function attachKeydownListener() {
+    if (keydownAttached) return;
+    try {
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        keydownHandler = onDocumentKeydown;
+        document.addEventListener('keydown', keydownHandler);
+        keydownAttached = true;
+      }
+    } catch {}
+  }
+
+  function detachKeydownListener() {
+    if (!keydownAttached) return;
+    try {
+      if (keydownHandler && typeof document !== 'undefined' && document && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', keydownHandler);
+      }
+    } catch {}
+    keydownHandler = null;
+    keydownAttached = false;
+  }
+
   function applyCollapsedState() {
     if (!dockEl || !listEl) return;
     const copy = getCopy();
@@ -690,16 +1458,20 @@
     head.appendChild(headMain);
     head.appendChild(toggle);
 
+    const rail = doc.createElement('div');
+    rail.className = 'ag-cs-subagent-rail';
     const list = doc.createElement('div');
     list.className = 'ag-cs-subagent-list';
 
-    dock.appendChild(head);
-    dock.appendChild(list);
+    rail.appendChild(head);
+    rail.appendChild(list);
+    dock.appendChild(rail);
     doc.body.appendChild(dock);
 
     dockEl = dock;
     headEl = head;
     listEl = list;
+    railEl = rail;
     pulseEl = pulse;
     titleEl = title;
     countEl = count;
@@ -707,25 +1479,34 @@
     toggleBtn = toggle;
     cardEls = new Map();
     mounted = true;
+    attachKeydownListener();
     attachResizeListener();
     return dock;
   }
 
   function unmountDock() {
     stopTickTimer();
+    clearBackgroundFetchTimers();
     detachResizeListener();
+    detachKeydownListener();
+    removeDetailDom();
     if (dockEl) {
       try { dockEl.remove(); } catch {}
     }
     dockEl = null;
     headEl = null;
     listEl = null;
+    railEl = null;
     pulseEl = null;
     titleEl = null;
     countEl = null;
     hiddenEl = null;
     toggleBtn = null;
     cardEls = new Map();
+    inspectedId = '';
+    expandedDetailKeys.clear();
+    collapsedDetailKeys.clear();
+    streamFollowBottom = true;
     mounted = false;
   }
 
@@ -807,9 +1588,15 @@
     if (Array.isArray(res.steps)) return res.steps;
     if (res.data && Array.isArray(res.data.steps)) return res.data.steps;
     if (res.response && Array.isArray(res.response.steps)) return res.response.steps;
+    if (res.response && res.response.trajectory && Array.isArray(res.response.trajectory.steps)) {
+      return res.response.trajectory.steps;
+    }
     if (res.trajectory && Array.isArray(res.trajectory.steps)) return res.trajectory.steps;
     if (res.trajectorySlice && Array.isArray(res.trajectorySlice.stepsInSlice)) {
       return res.trajectorySlice.stepsInSlice;
+    }
+    if (res.response && res.response.trajectorySlice && Array.isArray(res.response.trajectorySlice.stepsInSlice)) {
+      return res.response.trajectorySlice.stepsInSlice;
     }
     return null;
   }
@@ -895,10 +1682,39 @@
     }
   }
 
-  async function fetchStepsForCard(id, stepCount) {
-    const offset = Math.max(0, (Number(stepCount) || 0) - 16);
+  async function fetchStepsForCard(id, stepCount, summaryObj, opts) {
+    const wantFull = Boolean(opts && opts.full);
+    if (!wantFull) {
+      const providerSteps = tryReadProviderSteps(id);
+      if (Array.isArray(providerSteps)) return providerSteps;
+    }
     const hooks = safeEnsureHooks();
     const svc = hooks && hooks.svc;
+    if (typeof runtime.resolveTrajectoryPayload === 'function') {
+      try {
+        const res = await withTimeout(
+          runtime.resolveTrajectoryPayload(id, summaryObj || null, hooks, {
+            allowTempStream: true,
+            timeoutMs: PROGRESS_TIMEOUT_MS,
+            fastProviderOnly: true,
+          }),
+          PROGRESS_TIMEOUT_MS
+        );
+        const steps = extractStepsFromResponse(res);
+        if (Array.isArray(steps)) return steps;
+      } catch {}
+    }
+    if (svc && typeof svc.getCascadeTrajectory === 'function') {
+      try {
+        const res = await withTimeout(
+          Promise.resolve().then(() => svc.getCascadeTrajectory({ cascadeId: id })),
+          PROGRESS_TIMEOUT_MS
+        );
+        const steps = extractStepsFromResponse(res);
+        if (Array.isArray(steps)) return steps;
+      } catch {}
+    }
+    const offset = wantFull ? 0 : Math.max(0, (Number(stepCount) || 0) - 16);
     if (svc && typeof svc.getCascadeTrajectorySteps === 'function') {
       try {
         const res = await withTimeout(
@@ -919,47 +1735,164 @@
     return now - rec.lastAtMs < PROGRESS_MIN_INTERVAL_MS;
   }
 
+  function getSummaryForCard(id) {
+    const key = String(id || '');
+    if (!key || !lastSummaries || typeof lastSummaries !== 'object') return null;
+    if (typeof lastSummaries.get === 'function') {
+      if (lastSummaries.has(key)) return lastSummaries.get(key);
+      for (const [summaryId, summary] of lastSummaries) {
+        if (sameId(summaryId, key)) return summary;
+      }
+      return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(lastSummaries, key)) return lastSummaries[key];
+    const keys = Object.keys(lastSummaries);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (sameId(keys[i], key)) return lastSummaries[keys[i]];
+    }
+    return null;
+  }
+
   function applyProgressToCard(id, steps, versionKey, now) {
     const core = getCore();
     const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
-    if (!card || !core || typeof core.extractSubagentProgressFromSteps !== 'function') return;
-    let progress = null;
-    try {
-      progress = core.extractSubagentProgressFromSteps(steps);
-    } catch {
-      return;
+    if (!card || !core) return;
+    const isInspected = inspectedId === id;
+    let nextProgress = null;
+    if (typeof core.extractSubagentProgressFromSteps === 'function') {
+      try {
+        nextProgress = core.extractSubagentProgressFromSteps(steps);
+      } catch {
+        nextProgress = null;
+      }
     }
-    card.progress = progress;
-    card.progressVersion = (Number(card.progressVersion) || 0) + 1;
+    if (nextProgress) {
+      if (typeof core.mergeSubagentProgress === 'function') {
+        try {
+          card.progress = core.mergeSubagentProgress(
+            card.progress,
+            nextProgress,
+            isActiveCardState(card.state)
+          );
+        } catch {
+          card.progress = nextProgress;
+        }
+      } else {
+        card.progress = nextProgress;
+      }
+      card.progressVersion = (Number(card.progressVersion) || 0) + 1;
+    }
+    const stepLen = Array.isArray(steps) ? steps.length : 0;
+    const prevLive = Number(card.liveStepCount) || 0;
+    const nextLive = Math.max(prevLive, stepLen);
+    const prevLen = Number(card.timelineStepsLength) || 0;
+    const hasExistingTimeline = Boolean(
+      card.timeline && Array.isArray(card.timeline.items) && card.timeline.items.length > 0
+    );
+    const skipEmptyTimeline = stepLen === 0 && hasExistingTimeline;
+    const stepsChanged = stepLen !== prevLen || nextLive !== prevLive;
+    card.liveStepCount = nextLive;
+    if (!skipEmptyTimeline) card.timelineStepsLength = stepLen;
+    if (
+      !skipEmptyTimeline &&
+      typeof core.extractSubagentTimelineFromSteps === 'function' &&
+      (isInspected || stepsChanged)
+    ) {
+      try {
+        const nextTimeline = core.extractSubagentTimelineFromSteps(steps);
+        if (nextTimeline != null) {
+          card.timeline = nextTimeline;
+          card.timelineVersion = (Number(card.timelineVersion) || 0) + 1;
+        }
+      } catch {}
+    }
     progressFetchState.set(id, { versionKey, lastAtMs: now });
     const rec = cardEls.get(id);
     if (rec) updateCardEl(rec, card, Date.now(), getCopy());
+    if (isInspected) renderDetailPanel();
   }
 
-  function enqueueProgressJob(id, versionKey, stepCount, now) {
-    if (inFlightProgress.has(id)) return;
+  function clearBackgroundFetchTimer(id) {
+    const rec = pendingBackgroundTimers.get(id);
+    if (!rec) return;
+    clearTimer(rec.timer);
+    pendingBackgroundTimers.delete(id);
+  }
+
+  function clearBackgroundFetchTimers() {
+    for (const rec of pendingBackgroundTimers.values()) clearTimer(rec.timer);
+    pendingBackgroundTimers.clear();
+  }
+
+  function scheduleBackgroundProgressFetch(id, versionKey, stepCount) {
+    const existing = pendingBackgroundTimers.get(id);
+    if (existing) {
+      if (existing.versionKey === versionKey) return;
+      clearTimer(existing.timer);
+      pendingBackgroundTimers.delete(id);
+    }
+    const gen = lifecycleGen;
+    const timer = setTimer(() => {
+      const rec = pendingBackgroundTimers.get(id);
+      if (!rec || rec.timer !== timer) return;
+      pendingBackgroundTimers.delete(id);
+      if (gen !== lifecycleGen || runtime.destroyed) return;
+      const card = cardState && cardState.cards ? cardState.cards.get(id) : null;
+      if (!card || !isActiveCardState(card.state)) return;
+      enqueueProgressJob(id, versionKey, stepCount, Date.now(), null);
+    }, BACKGROUND_FETCH_DELAY_MS);
+    pendingBackgroundTimers.set(id, { timer, versionKey });
+  }
+
+  function enqueueProgressJob(id, versionKey, stepCount, now, opts) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const full = Boolean(options.full);
+    const terminal = Boolean(options.terminal);
+    if (full || terminal) clearBackgroundFetchTimer(id);
+    if (inFlightProgress.has(id) && !full && !terminal) return;
     for (let i = 0; i < pendingProgressJobs.length; i += 1) {
       if (pendingProgressJobs[i].id === id) {
         pendingProgressJobs[i].versionKey = versionKey;
         pendingProgressJobs[i].stepCount = stepCount;
+        pendingProgressJobs[i].full = pendingProgressJobs[i].full || full;
+        pendingProgressJobs[i].terminal = pendingProgressJobs[i].terminal || terminal;
+        pumpProgressQueue();
         return;
       }
     }
-    pendingProgressJobs.push({ id, versionKey, stepCount, requestedAt: now, gen: lifecycleGen });
+    pendingProgressJobs.push({
+      id,
+      versionKey,
+      stepCount,
+      requestedAt: now,
+      gen: lifecycleGen,
+      full,
+      terminal,
+    });
     pumpProgressQueue();
   }
 
   function pumpProgressQueue() {
     while (activeProgressRequests < PROGRESS_MAX_CONCURRENT && pendingProgressJobs.length > 0) {
-      const job = pendingProgressJobs.shift();
+      let jobIndex = -1;
+      for (let i = 0; i < pendingProgressJobs.length; i += 1) {
+        if (!inFlightProgress.has(pendingProgressJobs[i].id)) {
+          jobIndex = i;
+          break;
+        }
+      }
+      if (jobIndex < 0) break;
+      const job = pendingProgressJobs.splice(jobIndex, 1)[0];
       const card = cardState && cardState.cards ? cardState.cards.get(job.id) : null;
-      if (!card || !isActiveCardState(card.state)) continue;
-      if (inFlightProgress.has(job.id)) continue;
+      if (!card) continue;
+      if (!isActiveCardState(card.state) && !job.terminal) continue;
       const gen = job.gen;
       activeProgressRequests += 1;
       inFlightProgress.set(job.id, job.versionKey);
+      const summaryObj = getSummaryForCard(job.id);
+      const fetchOpts = job.full ? { full: true } : null;
       Promise.resolve()
-        .then(() => fetchStepsForCard(job.id, job.stepCount))
+        .then(() => fetchStepsForCard(job.id, job.stepCount, summaryObj, fetchOpts))
         .then((steps) => {
           if (gen !== lifecycleGen || runtime.destroyed) return;
           if (!Array.isArray(steps)) return;
@@ -988,7 +1921,29 @@
         applyProgressToCard(card.id, providerSteps, versionKey, now);
         continue;
       }
-      enqueueProgressJob(card.id, versionKey, card.stepCount, now);
+      scheduleBackgroundProgressFetch(card.id, versionKey, card.stepCount);
+    }
+  }
+
+  function scheduleFinalFetches(cards, now) {
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      if (!card || !card.id) continue;
+      const id = card.id;
+      const prevState = cardPrevStates.get(id);
+      if (isActiveCardState(card.state)) {
+        finalFetchDone.delete(id);
+        cardPrevStates.set(id, card.state);
+        continue;
+      }
+      if (prevState && isActiveCardState(prevState) && !finalFetchDone.has(id)) {
+        finalFetchDone.add(id);
+        enqueueProgressJob(id, 'final:' + (Number(card.updatedAtMs) || 0), card.stepCount, now, {
+          full: true,
+          terminal: true,
+        });
+      }
+      cardPrevStates.set(id, card.state);
     }
   }
 
@@ -1159,16 +2114,25 @@
       }
     } catch {}
 
+    const hasDetail = Boolean(
+      inspectedId && detailEl && dockEl && dockEl.classList.contains('has-detail')
+    );
+    const maxDockWidth = Math.max(0, vw - 32);
+    let dockWidth = hasDetail ? Math.min(720, vw - 32) : (collapsed ? 208 : 276);
+    dockWidth = Math.max(0, Math.min(dockWidth, maxDockWidth));
+    const narrowDetail = hasDetail && vw < 760;
     let rightOffset = 16;
     if (Number.isFinite(minBoundary)) {
       rightOffset = Math.max(16, Math.round(vw - minBoundary) + 12);
     }
-    const dockWidth = collapsed ? 208 : 276;
     rightOffset = Math.min(rightOffset, Math.max(16, vw - dockWidth - 16));
     const top = DOCK_TOP_PX;
     const maxHeight = Math.max(DOCK_MIN_MAX_HEIGHT_PX, Math.round(vh - DOCK_BOTTOM_RESERVED_PX));
 
     if (dockEl) {
+      dockEl.setAttribute('data-narrow', narrowDetail ? '1' : '0');
+      if (railEl) setHiddenFlag(railEl, narrowDetail);
+      dockEl.style.width = dockWidth + 'px';
       dockEl.style.top = top + 'px';
       dockEl.style.right = rightOffset + 'px';
       dockEl.style.maxHeight = maxHeight + 'px';
@@ -1182,6 +2146,11 @@
     const now = Date.now();
     const lingerMs = getLingerMs();
     const maxVisible = getMaxVisible();
+    let effectivePausedIds = pausedIds;
+    if (inspectedId) {
+      effectivePausedIds = new Set(pausedIds);
+      effectivePausedIds.add(inspectedId);
+    }
     let result;
     try {
       result = core.reconcileSubagentCards(cardState, summaries || {}, {
@@ -1189,7 +2158,7 @@
         activeConversationId: activeConversationId || '',
         lingerMs,
         maxVisible,
-        pausedIds,
+        pausedIds: effectivePausedIds,
       });
     } catch {
       return;
@@ -1209,6 +2178,16 @@
       for (const id of Array.from(progressFetchState.keys())) {
         if (!cardState.cards.has(id)) progressFetchState.delete(id);
       }
+      for (const id of Array.from(cardPrevStates.keys())) {
+        if (!cardState.cards.has(id)) {
+          cardPrevStates.delete(id);
+          finalFetchDone.delete(id);
+        }
+      }
+      if (inspectedId) {
+        const inspectedCard = cardState.cards.get(inspectedId);
+        if (!inspectedCard || inspectedCard.dismissed) clearInspectState();
+      }
     }
 
     if (currentVisibleCards.length === 0) {
@@ -1220,8 +2199,10 @@
     renderDockHeader(currentVisibleCards, currentHiddenCount);
     renderCardList(currentVisibleCards, now, lingerMs);
     applyCollapsedState();
+    syncDetailShell();
     positionSubagentDock();
     startTickTimer();
+    scheduleFinalFetches(currentVisibleCards, now);
     scheduleProgressFetches(currentVisibleCards, now);
   }
 
@@ -1248,6 +2229,7 @@
 
   function teardownSubagentCards() {
     lifecycleGen += 1;
+    clearBackgroundFetchTimers();
     unmountDock();
     try {
       if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
@@ -1266,12 +2248,25 @@
     lastSummariesAvailable = false;
     collapsed = false;
     mounted = false;
+    inspectedId = '';
+    expandedDetailKeys.clear();
+    collapsedDetailKeys.clear();
+    streamFollowBottom = true;
     pausedIds.clear();
     progressFetchState.clear();
     inFlightProgress.clear();
     pendingProgressJobs = [];
     activeProgressRequests = 0;
+    cardPrevStates.clear();
+    finalFetchDone.clear();
+    railEl = null;
+    detailEl = null;
+    detailHeadEl = null;
+    detailChecklistEl = null;
+    detailStreamEl = null;
+    detailJumpBtn = null;
     headEl = null;
+    lastDetailStreamSig = '';
   }
 
   function getSubagentCardsState() {
@@ -1281,6 +2276,7 @@
       collapsed: Boolean(collapsed),
       count: currentVisibleCards.length,
       runningCount: countActiveCards(currentVisibleCards),
+      inspectedId: inspectedId || '',
     };
   }
 
