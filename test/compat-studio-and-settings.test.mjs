@@ -517,7 +517,7 @@ test('receivePrerelease config defaults off, compareSemver orders prereleases, a
       return {
         ok: true,
         status: 200,
-        text: async () => '<a href="/eosglyph/agy-claude-studio/releases/tag/v2.2.4-beta.2">beta</a><a href="/eosglyph/agy-claude-studio/releases/tag/v2.2.3">stable</a>',
+        text: async () => '<a href="/rakidaroney/agy-claude-studio/releases/tag/v2.2.4-beta.2">beta</a><a href="/rakidaroney/agy-claude-studio/releases/tag/v2.2.3">stable</a>',
       };
     },
   });

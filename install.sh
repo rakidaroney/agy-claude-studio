@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Claude Studio (agy-claude-studio) one-line installer for macOS & Linux.
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/install.sh | bash -s -- --status
-#   curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/install.sh | bash -s -- --status
+#   curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/install.sh | bash -s -- --uninstall
 set -euo pipefail
 
-REPO="${AGY_CLAUDE_STUDIO_REPO:-eosglyph/agy-claude-studio}"
+REPO="${AGY_CLAUDE_STUDIO_REPO:-rakidaroney/agy-claude-studio}"
 PLUGIN_ID="agy-claude-studio"
 LEGACY_PLUGIN_ID="agy-claude-style"
 

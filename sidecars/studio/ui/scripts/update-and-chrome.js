@@ -13,7 +13,7 @@
     let upgradeModalBound = false;
     let upgradeModalFetchSeq = 0;
     let pendingUpgradeConfirmTarget = null;
-    const DEFAULT_GITHUB_RELEASE_URL = 'https://github.com/eosglyph/agy-claude-studio/releases/latest';
+    const DEFAULT_GITHUB_RELEASE_URL = 'https://github.com/rakidaroney/agy-claude-studio/releases/latest';
 
     function formatReleaseDate(raw) {
       if (!raw) return '';

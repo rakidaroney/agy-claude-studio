@@ -26,13 +26,20 @@ const MAX_ZIP_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 const MAX_ZIP_PATH_DEPTH = 32;
 const MAX_ZIP_PATH_BYTES = 1024;
 
-const LATEST_RELEASE_API_URL = 'https://api.github.com/repos/eosglyph/agy-claude-studio/releases/latest';
-const RELEASES_LIST_API_URL = 'https://api.github.com/repos/eosglyph/agy-claude-studio/releases?per_page=10';
-const RELEASE_TAG_API_BASE = 'https://api.github.com/repos/eosglyph/agy-claude-studio/releases/tags/';
-const LATEST_RELEASE_WEB_URL = 'https://github.com/eosglyph/agy-claude-studio/releases/latest';
-const RELEASES_LIST_WEB_URL = 'https://github.com/eosglyph/agy-claude-studio/releases';
-const LATEST_PACKAGE_RAW_URL = 'https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/package.json';
-const RAW_CHANGELOG_URL_BASE = 'https://raw.githubusercontent.com/eosglyph/agy-claude-studio/';
+const UPSTREAM_REPO = 'rakidaroney/agy-claude-studio';
+const UPSTREAM_REPO_GITHUB_BASE = `https://github.com/${UPSTREAM_REPO}`;
+const UPSTREAM_REPO_RAW_BASE = `https://raw.githubusercontent.com/${UPSTREAM_REPO}`;
+const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${UPSTREAM_REPO}/releases/latest`;
+const RELEASES_LIST_API_URL = `https://api.github.com/repos/${UPSTREAM_REPO}/releases?per_page=10`;
+const RELEASE_TAG_API_BASE = `https://api.github.com/repos/${UPSTREAM_REPO}/releases/tags/`;
+const LATEST_RELEASE_WEB_URL = `${UPSTREAM_REPO_GITHUB_BASE}/releases/latest`;
+const RELEASES_LIST_WEB_URL = `${UPSTREAM_REPO_GITHUB_BASE}/releases`;
+const LATEST_PACKAGE_RAW_URL = `${UPSTREAM_REPO_RAW_BASE}/main/package.json`;
+const RAW_CHANGELOG_URL_BASE = `${UPSTREAM_REPO_RAW_BASE}/`;
+const RELEASES_HTML_TAG_RE = new RegExp(
+  `/${UPSTREAM_REPO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/releases/tag/(v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)`,
+  'gi'
+);
 const MAX_RELEASE_NOTES_CHARS = 65536;
 const RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE_NOTES_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -375,7 +382,8 @@ async function checkStudioUpdate({
         });
         if (htmlRes.ok) {
           const html = await htmlRes.text();
-          const re = /\/eosglyph\/agy-claude-studio\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi;
+          const re = RELEASES_HTML_TAG_RE;
+          re.lastIndex = 0;
           let bestTag = '';
           let match = null;
           while ((match = re.exec(html)) !== null) {
@@ -389,7 +397,7 @@ async function checkStudioUpdate({
               latestTag: bestTag,
               releaseName: bestTag,
               publishedAt: '',
-              releaseUrl: `https://github.com/eosglyph/agy-claude-studio/releases/tag/${encodeURIComponent(bestTag)}`,
+              releaseUrl: `${UPSTREAM_REPO_GITHUB_BASE}/releases/tag/${encodeURIComponent(bestTag)}`,
               source: 'releases-html',
               isPrerelease: isPrereleaseTag(bestTag),
             });
@@ -1421,9 +1429,9 @@ async function performArchiveSelfUpdate({
   const normalizedTag = cleanTag.startsWith('v') ? cleanTag : `v${cleanTag}`;
   const encodedTag = encodeURIComponent(normalizedTag);
   const pluginZipName = `Claude-Studio-${normalizedTag}-plugin.zip`;
-  const pluginZipUrl = `https://github.com/eosglyph/agy-claude-studio/releases/download/${encodedTag}/${encodeURIComponent(pluginZipName)}`;
-  const checksumsUrl = `https://github.com/eosglyph/agy-claude-studio/releases/download/${encodedTag}/SHA256SUMS.txt`;
-  const tarUrl = `https://github.com/eosglyph/agy-claude-studio/archive/refs/tags/${encodedTag}.tar.gz`;
+  const pluginZipUrl = `${UPSTREAM_REPO_GITHUB_BASE}/releases/download/${encodedTag}/${encodeURIComponent(pluginZipName)}`;
+  const checksumsUrl = `${UPSTREAM_REPO_GITHUB_BASE}/releases/download/${encodedTag}/SHA256SUMS.txt`;
+  const tarUrl = `${UPSTREAM_REPO_GITHUB_BASE}/archive/refs/tags/${encodedTag}.tar.gz`;
   const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-cs-upd-'));
   const archivePath = join(tmpRoot, 'release.tar.gz');
   const extractDir = join(tmpRoot, 'extracted');

@@ -289,7 +289,7 @@ const CONFIG_VALIDATORS = {
 
 const I18N_COMPAT_FILE = path.join(ROOT_DIR, 'i18n-compat.json');
 const REMOTE_I18N_COMPAT_URL =
-  'https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/i18n-compat.json';
+  'https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/i18n-compat.json';
 
 function sanitizeSelectorList(raw) {
   const list = Array.isArray(raw)

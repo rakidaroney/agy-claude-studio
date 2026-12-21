@@ -444,8 +444,8 @@ test('Issue #49: archive self-update prefers slim Release plugin ZIP with SHA256
     assert.equal(res.needsRestart, false);
     assert.equal(tarCalled, false);
     assert.deepEqual(fetchedUrls, [
-      'https://github.com/eosglyph/agy-claude-studio/releases/download/v2.7.0/Claude-Studio-v2.7.0-plugin.zip',
-      'https://github.com/eosglyph/agy-claude-studio/releases/download/v2.7.0/SHA256SUMS.txt',
+      'https://github.com/rakidaroney/agy-claude-studio/releases/download/v2.7.0/Claude-Studio-v2.7.0-plugin.zip',
+      'https://github.com/rakidaroney/agy-claude-studio/releases/download/v2.7.0/SHA256SUMS.txt',
     ]);
     assert.equal(fs.readFileSync(path.join(pluginDir, 'src', 'runtime', 'theme.js'), 'utf8'), '// ui v2.7.0\n');
     assert.equal(JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'config.json'), 'utf8')).palette, 'obsidian');
@@ -687,8 +687,8 @@ test('Issue #49 hardening: invalid/empty/conflicting/oversize SHA256SUMS fail cl
     assert.equal(gzipOnZipRes.ok, false);
     assert.equal(tarExecuted, false);
     assert.deepEqual(urls, [
-      'https://github.com/eosglyph/agy-claude-studio/releases/download/v2.7.0/Claude-Studio-v2.7.0-plugin.zip',
-      'https://github.com/eosglyph/agy-claude-studio/archive/refs/tags/v2.7.0.tar.gz',
+      'https://github.com/rakidaroney/agy-claude-studio/releases/download/v2.7.0/Claude-Studio-v2.7.0-plugin.zip',
+      'https://github.com/rakidaroney/agy-claude-studio/archive/refs/tags/v2.7.0.tar.gz',
     ]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -958,7 +958,7 @@ test('checkStudioUpdate surfaces cleaned releaseNotes and fetchReleaseNotes fall
   assert.equal(betaNotes.source, 'github-release-tag-api');
   assert.ok(betaNotes.releaseNotes.includes('Test item'));
   assert.ok(!betaNotes.releaseNotes.includes('下载与安装'));
-  assert.ok(seenUrls[0].includes('raw.githubusercontent.com/eosglyph/agy-claude-studio/v2.7.0-beta.1/CHANGELOG.md'));
+  assert.ok(seenUrls[0].includes('raw.githubusercontent.com/rakidaroney/agy-claude-studio/v2.7.0-beta.1/CHANGELOG.md'));
 
   // Raw CHANGELOG extraction on tag
   const changelogNotes = await fetchReleaseNotes({
@@ -1187,5 +1187,5 @@ test('Studio UI upgrade confirmation modal previews notes safely, preserves head
   assert.equal(byId['upgrade-notes-modal'].open, false);
   assert.equal(selfUpdateCalls, 1);
   assert.equal(lastConfirmedTarget?.targetTag, 'v2.7.0');
-  assert.equal(lastConfirmedTarget?.releaseUrl, 'https://github.com/eosglyph/agy-claude-studio/releases/latest');
+  assert.equal(lastConfirmedTarget?.releaseUrl, 'https://github.com/rakidaroney/agy-claude-studio/releases/latest');
 });

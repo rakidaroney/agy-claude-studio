@@ -405,10 +405,10 @@
       const rawUrl = (hasSnap ? confirmedTarget.releaseUrl : '')
         || lastUpdateCheck?.releaseUrl
         || lastStatus?.update?.releaseUrl
-        || 'https://github.com/eosglyph/agy-claude-studio/releases/latest';
+        || 'https://github.com/rakidaroney/agy-claude-studio/releases/latest';
       const releaseUrl = typeof resolveSafeReleaseUrl === 'function'
         ? resolveSafeReleaseUrl(rawUrl)
-        : 'https://github.com/eosglyph/agy-claude-studio/releases/latest';
+        : 'https://github.com/rakidaroney/agy-claude-studio/releases/latest';
       const targetTag = String((hasSnap ? confirmedTarget.targetTag : lastUpdateCheck?.latestTag) || '').trim();
       const targetVer = String((hasSnap ? confirmedTarget.latestVersion : lastUpdateCheck?.latestVersion) || '').trim();
       if (!canAuto) {
