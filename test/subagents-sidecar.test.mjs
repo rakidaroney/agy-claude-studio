@@ -223,6 +223,86 @@ test('getSubagentsListApi scans subagents across conversations, filters side que
   assert.equal(limited.runningCount, 3);
 });
 
+test('getSubagentsListApi serves consecutive cached polls synchronously without TypeError', async () => {
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9912', ANTIGRAVITY_CSRF_TOKEN: 'cache-repeat-tok' };
+  const fetchFn = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (url.includes('GetAllCascadeTrajectories')) {
+      return jsonResponse({
+        trajectorySummaries: {
+          p1: { status: 'CASCADE_RUN_STATUS_IDLE', stepCount: 1, annotations: { title: '主会话 Alpha' } },
+          's-live': {
+            status: 2,
+            stepCount: 1,
+            createdTime: '2026-12-22T02:00:00Z',
+            trajectoryMetadata: {
+              parentConversationId: 'p1',
+              subagentSpec: { typeName: 'browser', role: '实时任务' },
+            },
+          },
+        },
+      });
+    }
+    if (url.includes('ListConversations')) {
+      return jsonResponse({
+        conversations: [{ id: 'p1', annotations: { title: '主会话 Alpha' } }],
+      });
+    }
+    if (url.includes('GetCascadeTrajectorySteps')) {
+      if (body.cascadeId === 's-live') {
+        return jsonResponse({
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_THINKING', status: 'CORTEX_STEP_STATUS_DONE', thinking: 'working' },
+          ],
+        });
+      }
+      if (body.cascadeId === 'p1') {
+        return jsonResponse({
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+              status: 'CORTEX_STEP_STATUS_RUNNING',
+              metadata: { createdAt: '2026-12-22T03:00:00Z' },
+              runCommand: { commandLine: 'qodercli -p "Live cli" --model sonnet' },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ steps: [] });
+    }
+    return jsonResponse({});
+  };
+  const readConfigFn = () => ({ language: 'zh-CN' });
+
+  const first = await getSubagentsListApi({
+    env,
+    fetchFn,
+    activeConversationId: 'p1',
+    fresh: false,
+    readConfigFn,
+  });
+  const second = await getSubagentsListApi({
+    env,
+    fetchFn,
+    activeConversationId: 'p1',
+    fresh: false,
+    readConfigFn,
+  });
+
+  for (const res of [first, second]) {
+    assert.equal(res.ok, true);
+    assert.equal(res.available, true);
+    assert.ok(res.items.some((item) => item.id === 's-live'), 'live subagent present');
+    assert.ok(res.items.some((item) => item.id === 'cli:p1:0'), 'cached parent CLI agent present');
+  }
+  assert.deepEqual(
+    second.items.map((item) => item.id),
+    first.items.map((item) => item.id)
+  );
+  assert.equal(second.runningCount, first.runningCount);
+  assert.equal(second.totalCount, first.totalCount);
+});
+
 test('getSubagentsListApi degrades gracefully when the host RPC is unavailable', async () => {
   const noEnv = await getSubagentsListApi({
     env: {},
@@ -1438,6 +1518,34 @@ test('subagents UI preserves cards and detail across transient list failures and
   const empty = doc.getElementById('sa-empty');
   assert.equal(empty.hidden, false);
   assert.ok(empty.textContent.includes('暂时无法读取子代理'));
+});
+
+test('subagents UI hides the list while the empty placeholder is shown and restores it when items render', async () => {
+  let payload = {
+    ok: true,
+    available: true,
+    language: 'zh-CN',
+    activeConversationId: 'p1',
+    runningCount: 0,
+    totalCount: 0,
+    items: [],
+  };
+  const { dom } = runSubagentsUi({ listFactory: () => payload });
+  await flushAsync();
+  const doc = dom.doc;
+  const list = doc.getElementById('sa-list');
+  const empty = doc.getElementById('sa-empty');
+
+  assert.equal(empty.hidden, false, 'empty placeholder visible');
+  assert.equal(list.hidden, true, 'empty list element hidden so it does not push the placeholder offscreen');
+  assert.equal(nodesByClass(list, 'sa-card').length, 0);
+
+  payload = LIST_FIXTURE;
+  doc.getElementById('sa-refresh').click();
+  await flushAsync();
+  assert.equal(empty.hidden, true, 'empty placeholder hidden when cards render');
+  assert.equal(list.hidden, false, 'list element restored when cards render');
+  assert.equal(nodesByClass(list, 'sa-card').length, 3);
 });
 
 test('subagents UI reuses existing .sa-card DOM nodes when consecutive list polls are identical', async () => {

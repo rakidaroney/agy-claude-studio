@@ -1,7 +1,14 @@
 // Aux Pane Sidecar UI server for the subagents panel (agy-claude-studio).
 // Uses sidecar_sdk and cleans up cleanly via the host /healthz watchdog when Antigravity exits.
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cdp, lifecycle } from '../studio/server/shared.mjs';
 import {
@@ -22,6 +29,65 @@ const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate',
   'Referrer-Policy': 'no-referrer',
 };
+const SIDECAR_LOG_MAX_BYTES = 256 * 1024;
+
+function resolveSidecarLogFile() {
+  try {
+    const explicit = String(process.env.AGY_CLAUDE_STUDIO_PLUGIN_DATA || '').trim();
+    const dir = explicit || (typeof cdp.resolvePluginDataDir === 'function' ? cdp.resolvePluginDataDir(process.env) : '') || '';
+    if (!dir) return '';
+    return join(dir, 'subagents.log');
+  } catch {
+    return '';
+  }
+}
+
+function logSidecarError(scope, err) {
+  try {
+    const logFile = resolveSidecarLogFile();
+    if (!logFile) return;
+    const timestamp = new Date().toISOString();
+    const message = err && typeof err === 'object' ? (err.message || String(err)) : String(err);
+    const line = `[${timestamp}] [${scope || 'sidecar'}] ${message}\n`;
+    try {
+      mkdirSync(dirname(logFile), { recursive: true });
+    } catch {}
+    const incomingBytes = Buffer.byteLength(line, 'utf8');
+    let existingSize = 0;
+    try {
+      existingSize = Number(statSync(logFile).size) || 0;
+    } catch {}
+    if (existingSize + incomingBytes > SIDECAR_LOG_MAX_BYTES) {
+      let tail = '';
+      if (existingSize > 0) {
+        try {
+          const existing = readFileSync(logFile);
+          const keep = Math.max(0, SIDECAR_LOG_MAX_BYTES - incomingBytes);
+          const slice = existing.length > keep ? existing.subarray(existing.length - keep) : existing;
+          tail = slice.toString('utf8');
+        } catch {
+          tail = '';
+        }
+      }
+      writeFileSync(logFile, tail + line, 'utf8');
+      return;
+    }
+    appendFileSync(logFile, line, 'utf8');
+  } catch {
+    // error logging must never break the sidecar
+  }
+}
+
+function wrapSidecarApi(scope, handler) {
+  return async (data) => {
+    try {
+      return await handler(data);
+    } catch (err) {
+      logSidecarError(scope, err);
+      return { ok: false, error: err?.message || String(err) };
+    }
+  };
+}
 
 function defaultReadConfig() {
   return cdp.readConfig();
@@ -36,21 +102,30 @@ function registerSubagentsPage(
   } = {}
 ) {
   app.page('/', () => {
-    let palette = 'host';
-    let paletteFollowSystem = false;
     try {
-      const cfg = readConfigFn() || {};
-      palette = cfg.palette || 'host';
-      paletteFollowSystem = cfg.paletteFollowSystem === true;
-    } catch {
-      palette = 'host';
-      paletteFollowSystem = false;
+      let palette = 'host';
+      let paletteFollowSystem = false;
+      try {
+        const cfg = readConfigFn() || {};
+        palette = cfg.palette || 'host';
+        paletteFollowSystem = cfg.paletteFollowSystem === true;
+      } catch {
+        palette = 'host';
+        paletteFollowSystem = false;
+      }
+      return new ResponseClass(htmlSnapshot.render(palette, paletteFollowSystem), {
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        headers: NO_STORE_HEADERS,
+      });
+    } catch (err) {
+      logSidecarError('GET /', err);
+      return new ResponseClass(JSON.stringify({ ok: false, error: err?.message || String(err) }), {
+        status: 500,
+        contentType: 'application/json; charset=utf-8',
+        headers: NO_STORE_HEADERS,
+      });
     }
-    return new ResponseClass(htmlSnapshot.render(palette, paletteFollowSystem), {
-      status: 200,
-      contentType: 'text/html; charset=utf-8',
-      headers: NO_STORE_HEADERS,
-    });
   });
 }
 
@@ -62,7 +137,7 @@ function registerSubagentsApis(app, ResponseClass = globalThis.Response, options
   // The host SDK passes only data to callbacks and skips its UI-token check on GET.
   const api = (route, handler) => app.api(route, handler, 'POST');
 
-  api('/api/subagents/list', async (data) =>
+  api('/api/subagents/list', wrapSidecarApi('/api/subagents/list', async (data) =>
     getSubagentsListApi({
       env,
       fetchFn,
@@ -71,8 +146,8 @@ function registerSubagentsApis(app, ResponseClass = globalThis.Response, options
       maxItems: data?.maxItems,
       readConfigFn,
     })
-  );
-  api('/api/subagents/timeline', async (data) =>
+  ));
+  api('/api/subagents/timeline', wrapSidecarApi('/api/subagents/timeline', async (data) =>
     getSubagentTimelineApi({
       env,
       fetchFn,
@@ -81,14 +156,14 @@ function registerSubagentsApis(app, ResponseClass = globalThis.Response, options
       fresh: Boolean(data?.fresh),
       readConfigFn,
     })
-  );
-  api('/api/subagents/focus-parent', async (data) =>
+  ));
+  api('/api/subagents/focus-parent', wrapSidecarApi('/api/subagents/focus-parent', async (data) =>
     focusParentConversationInHost({
       conversationId: String(data?.conversationId || '').trim(),
       parentTitle: String(data?.parentTitle || '').trim(),
       cdpClient,
     })
-  );
+  ));
   return { ResponseClass };
 }
 

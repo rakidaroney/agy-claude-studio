@@ -262,6 +262,11 @@ body {
   min-height: 0;
 }
 
+.sa-list:empty,
+.sa-list[hidden] {
+  display: none;
+}
+
 .sa-detail-pane {
   display: none;
   flex-direction: column;

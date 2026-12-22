@@ -420,12 +420,14 @@
     if (!els.empty) return;
     els.empty.textContent = text || '';
     els.empty.hidden = false;
+    if (els.list) els.list.hidden = true;
   }
 
   function hideEmpty() {
     if (!els.empty) return;
     els.empty.hidden = true;
     els.empty.textContent = '';
+    if (els.list) els.list.hidden = false;
   }
 
   // ── list rendering ───────────────────────────────────────────────────────

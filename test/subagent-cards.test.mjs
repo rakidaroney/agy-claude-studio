@@ -1648,6 +1648,61 @@ test('coordinator ignores subagents iframe candidates on untrusted origins or mi
   assert.equal(f.api.getSubagentCardsState().lastFocusedId, '');
 });
 
+test('coordinator targets the visible iframe among multiple mounted subagents iframes for focus and message replies', (t) => {
+  const f = createRendererFixture(t);
+  const hidden = appendSubagentsIframe(f.env);
+  const visible = appendSubagentsIframe(f.env);
+  hidden.iframe._rect = { width: 0, height: 0 };
+  visible.iframe._rect = { width: 598, height: 994 };
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+
+  assert.deepEqual(visible.messagesOfType('ag-cs:active-conversation').at(-1), {
+    type: 'ag-cs:active-conversation',
+    conversationId: 'p1',
+  });
+  assert.ok(hidden.messagesOfType('ag-cs:host-theme').length > 0, 'hidden iframe still receives theme');
+  assert.ok(hidden.messagesOfType('ag-cs:active-conversation').length > 0, 'hidden iframe still receives conversation');
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Visible Worker' }),
+  });
+  f.api.syncSubagentCards();
+
+  assert.deepEqual(visible.messagesOfType('ag-cs:focus-subagent'), [
+    { type: 'ag-cs:focus-subagent', subagentId: 'new-run' },
+  ]);
+  assert.equal(hidden.messagesOfType('ag-cs:focus-subagent').length, 0, 'focus goes to the visible iframe');
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, 'new-run');
+
+  visible.posted.length = 0;
+  hidden.posted.length = 0;
+  f.env.window.dispatch('message', {
+    source: visible.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  f.env.window.dispatch('message', {
+    source: visible.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-active-conversation' },
+  });
+  assert.equal(visible.messagesOfType('ag-cs:host-theme').length, 1);
+  assert.deepEqual(visible.messagesOfType('ag-cs:active-conversation'), [
+    { type: 'ag-cs:active-conversation', conversationId: 'p1' },
+  ]);
+  assert.equal(hidden.posted.length, 0, 'replies go only to the requesting iframe');
+
+  visible.posted.length = 0;
+  f.env.window.dispatch('message', {
+    source: visible.contentWindow,
+    origin: 'http://evil.example',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  assert.equal(visible.posted.length, 0, 'origin check is still enforced for the visible iframe');
+});
+
 test('focusConversation clicks a matching sidebar row by id, fiber props, or title', (t) => {
   const f = createRendererFixture(t);
   const clicks = [];

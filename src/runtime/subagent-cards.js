@@ -37,13 +37,7 @@
   let nativeSigPart = '';
   let cliSigPart = '';
   let messageAttached = false;
-  const iframeBridge = {
-    iframe: null,
-    loadHandler: null,
-    themeSig: '',
-    conversationKey: null,
-    activitySig: '',
-  };
+  const iframeBridges = new Map();
 
   function getCore() {
     if (!subagentCardsCore) subagentCardsCore = lastChanceCore;
@@ -341,8 +335,24 @@
     return null;
   }
 
-  function findSubagentsIframe() {
-    if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return null;
+  function isSubagentsIframeVisible(iframe) {
+    try {
+      if (iframe && typeof iframe.getBoundingClientRect === 'function') {
+        const rect = iframe.getBoundingClientRect();
+        const width = Number(rect && rect.width);
+        const height = Number(rect && rect.height);
+        if (!(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0)) return false;
+      }
+      if (typeof getComputedStyle === 'function') {
+        const style = getComputedStyle(iframe);
+        if (style && style.visibility === 'hidden') return false;
+      }
+    } catch {}
+    return true;
+  }
+
+  function findAllSubagentsIframes() {
+    if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return [];
     const candidates = [];
     const seen = new Set();
     const push = (iframe) => {
@@ -374,6 +384,7 @@
         }
       } catch {}
     }
+    const entries = [];
     for (let i = 0; i < candidates.length; i += 1) {
       const iframe = candidates[i];
       if (iframe?.isConnected === false) continue;
@@ -384,9 +395,10 @@
       if (!origin) continue;
       const win = iframe?.contentWindow;
       if (!win || typeof win.postMessage !== 'function') continue;
-      return { iframe, slot, origin, win };
+      entries.push({ iframe, slot, origin, win, visible: isSubagentsIframeVisible(iframe) });
     }
-    return null;
+    entries.sort((a, b) => Number(b.visible) - Number(a.visible));
+    return entries;
   }
 
   function postToSubagentsFrame(info, payload) {
@@ -417,27 +429,49 @@
     };
   }
 
+  function getBridgeState(iframe) {
+    if (!iframe) return null;
+    let state = iframeBridges.get(iframe);
+    if (!state) {
+      state = {
+        iframe,
+        loadHandler: null,
+        themeSig: '',
+        conversationKey: null,
+        activitySig: '',
+      };
+      iframeBridges.set(iframe, state);
+    }
+    return state;
+  }
+
   function postTheme(info, { force = false } = {}) {
     if (!info) return false;
+    const state = getBridgeState(info.iframe);
+    if (!state) return false;
     const snap = computeThemeSnapshot();
-    if (!force && iframeBridge.themeSig === snap.sig) return false;
+    if (!force && state.themeSig === snap.sig) return false;
     if (!postToSubagentsFrame(info, snap.payload)) return false;
-    iframeBridge.themeSig = snap.sig;
+    state.themeSig = snap.sig;
     return true;
   }
 
   function postConversation(info, { force = false } = {}) {
     if (!info) return false;
+    const state = getBridgeState(info.iframe);
+    if (!state) return false;
     const cid = String(lastConversationId || '').trim();
-    if (!force && iframeBridge.conversationKey === cid) return false;
+    if (!force && state.conversationKey === cid) return false;
     if (!postToSubagentsFrame(info, { type: 'ag-cs:active-conversation', conversationId: cid })) return false;
-    iframeBridge.conversationKey = cid;
+    state.conversationKey = cid;
     return true;
   }
 
   function postActivity(info, { force = false } = {}) {
     if (!info) return false;
-    if (!force && iframeBridge.activitySig === lastActivitySig) return false;
+    const state = getBridgeState(info.iframe);
+    if (!state) return false;
+    if (!force && state.activitySig === lastActivitySig) return false;
     if (
       !postToSubagentsFrame(info, {
         type: 'ag-cs:subagent-activity',
@@ -447,7 +481,7 @@
     ) {
       return false;
     }
-    iframeBridge.activitySig = lastActivitySig;
+    state.activitySig = lastActivitySig;
     return true;
   }
 
@@ -460,59 +494,62 @@
     return true;
   }
 
-  function detachIframeBridge() {
-    const frame = iframeBridge.iframe;
-    if (frame && iframeBridge.loadHandler && typeof frame.removeEventListener === 'function') {
+  function detachIframeBridge(iframe) {
+    const state = iframeBridges.get(iframe);
+    if (!state) return;
+    if (state.loadHandler && typeof iframe.removeEventListener === 'function') {
       try {
-        frame.removeEventListener('load', iframeBridge.loadHandler);
+        iframe.removeEventListener('load', state.loadHandler);
       } catch {}
     }
-    iframeBridge.iframe = null;
-    iframeBridge.loadHandler = null;
-    iframeBridge.themeSig = '';
-    iframeBridge.conversationKey = null;
-    iframeBridge.activitySig = '';
+    iframeBridges.delete(iframe);
+  }
+
+  function detachAllIframeBridges() {
+    for (const iframe of Array.from(iframeBridges.keys())) {
+      detachIframeBridge(iframe);
+    }
+    iframeBridges.clear();
   }
 
   function bindIframeBridge(iframe) {
-    if (!iframe) return;
-    iframeBridge.iframe = iframe;
-    iframeBridge.themeSig = '';
-    iframeBridge.conversationKey = null;
-    iframeBridge.activitySig = '';
-    if (typeof iframe.addEventListener !== 'function') return;
+    if (!iframe) return null;
+    const state = getBridgeState(iframe);
+    if (state.loadHandler || typeof iframe.addEventListener !== 'function') return state;
     const onLoad = () => {
-      if (runtime.destroyed || iframeBridge.iframe !== iframe) return;
-      iframeBridge.themeSig = '';
-      iframeBridge.conversationKey = null;
-      iframeBridge.activitySig = '';
+      if (runtime.destroyed || iframeBridges.get(iframe) !== state) return;
+      state.themeSig = '';
+      state.conversationKey = null;
+      state.activitySig = '';
       syncSubagentsBridge();
     };
-    iframeBridge.loadHandler = onLoad;
+    state.loadHandler = onLoad;
     try {
       iframe.addEventListener('load', onLoad);
     } catch {}
+    return state;
   }
 
   function syncSubagentsBridge() {
     if (runtime.destroyed) {
-      detachIframeBridge();
+      detachAllIframeBridges();
       return false;
     }
     ensureMessageListener();
-    const info = findSubagentsIframe();
-    if (!info) {
-      if (iframeBridge.iframe) detachIframeBridge();
-      return false;
+    const infos = findAllSubagentsIframes();
+    const activeIframes = new Set(infos.map((info) => info.iframe));
+    for (const iframe of Array.from(iframeBridges.keys())) {
+      if (!activeIframes.has(iframe) || iframe.isConnected === false) detachIframeBridge(iframe);
     }
-    if (iframeBridge.iframe !== info.iframe) {
-      detachIframeBridge();
+    if (!infos.length) return false;
+    for (let i = 0; i < infos.length; i += 1) {
+      const info = infos[i];
       bindIframeBridge(info.iframe);
+      postTheme(info);
+      postConversation(info);
+      postActivity(info);
     }
-    postTheme(info);
-    postConversation(info);
-    postActivity(info);
-    postPendingFocus(info);
+    if (pendingFocusSubagentId) postPendingFocus(infos[0]);
     return true;
   }
 
@@ -521,8 +558,15 @@
     const type = ev.data.type;
     if (type !== 'ag-cs:request-host-theme' && type !== 'ag-cs:request-active-conversation') return;
     if (!ev.source || ev.source === window) return;
-    const info = findSubagentsIframe();
-    if (!info || info.win !== ev.source) return;
+    const infos = findAllSubagentsIframes();
+    let info = null;
+    for (let i = 0; i < infos.length; i += 1) {
+      if (infos[i].win === ev.source) {
+        info = infos[i];
+        break;
+      }
+    }
+    if (!info) return;
     const origin = String(ev.origin || '');
     if (origin && origin !== info.origin) {
       const opaquePluginOrigin = origin === 'null' && info.origin.startsWith('plugin://');
@@ -721,7 +765,7 @@
 
   function teardownSubagentCards() {
     detachMessageListener();
-    detachIframeBridge();
+    detachAllIframeBridges();
     try {
       if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
         const strays = document.querySelectorAll('[data-ag-cs-subagent-dock="1"]');

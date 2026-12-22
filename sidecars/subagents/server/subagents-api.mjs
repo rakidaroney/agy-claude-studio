@@ -191,12 +191,16 @@ async function getSubagentsListApi({
   const limit = Number.isFinite(requestedMax) && requestedMax >= 0 ? Math.floor(requestedMax) : 40;
 
   const [listRes, sumRes] = await Promise.all([
-    callConversationService(
-      'ListConversations',
-      { pageSize: 30, includeArchived: false },
-      { env, fetchFn, fresh: isFresh, respectFailureCooldown: true }
+    Promise.resolve(
+      callConversationService(
+        'ListConversations',
+        { pageSize: 30, includeArchived: false },
+        { env, fetchFn, fresh: isFresh, respectFailureCooldown: true }
+      )
     ).catch(() => ({ ok: false, reason: 'fetch_failed' })),
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
+    Promise.resolve(
+      callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh })
+    ).catch(() => ({
       ok: false,
       reason: 'fetch_failed',
     })),
@@ -268,27 +272,34 @@ async function getSubagentsListApi({
         const req = { cascadeId: parent.id, stepOffset };
         const policy = summaryCachePolicy(parent.rawSummary);
         const ttlMs = parent.isActive || parent.isRunning ? CLI_SCAN_ACTIVE_TTL_MS : CLI_SCAN_IDLE_TTL_MS;
-        const steps = await readParentCliSteps(
-          { env, fetchFn },
-          ['GetCascadeTrajectorySteps', req],
-          {
-            version: policy.version,
-            ttlMs,
-            usable: (value) => Array.isArray(value) && value.length > 0,
-            fresh: isFresh,
-          },
-          async () => {
-            const res = await callLanguageServer('GetCascadeTrajectorySteps', req, {
-              env,
-              fetchFn,
-              timeoutMs: 4000,
+        let steps = [];
+        try {
+          steps = await readParentCliSteps(
+            { env, fetchFn },
+            ['GetCascadeTrajectorySteps', req],
+            {
+              version: policy.version,
+              ttlMs,
+              usable: (value) => Array.isArray(value) && value.length > 0,
               fresh: isFresh,
-            }).catch(() => ({ ok: false }));
-            if (!res.ok) return [];
-            const payload = extractStepsPayload(res.data);
-            return Array.isArray(payload.steps) ? payload.steps : [];
-          }
-        ).catch(() => []);
+            },
+            async () => {
+              const res = await Promise.resolve(
+                callLanguageServer('GetCascadeTrajectorySteps', req, {
+                  env,
+                  fetchFn,
+                  timeoutMs: 4000,
+                  fresh: isFresh,
+                })
+              ).catch(() => ({ ok: false }));
+              if (!res.ok) return [];
+              const payload = extractStepsPayload(res.data);
+              return Array.isArray(payload.steps) ? payload.steps : [];
+            }
+          );
+        } catch {
+          steps = [];
+        }
         if (!Array.isArray(steps) || steps.length === 0) return [];
         return subagentCardsCore
           .extractCliAgentsFromSteps(steps, {
@@ -321,25 +332,32 @@ async function getSubagentsListApi({
         const stepOffset = Math.max(0, item.stepCount - LIVE_PROGRESS_TAIL_STEPS);
         const req = { cascadeId: item.id, stepOffset };
         const policy = summaryCachePolicy(summary);
-        const steps = await readLiveSubagentSteps(
-          { env, fetchFn },
-          ['GetCascadeTrajectorySteps', req],
-          {
-            version: policy.version,
-            ttlMs: LIVE_PROGRESS_TTL_MS,
-            usable: (value) => Array.isArray(value) && value.length > 0,
-            fresh: isFresh,
-          },
-          async () => {
-            const res = await callLanguageServer('GetCascadeTrajectorySteps', req, {
-              env,
-              fetchFn,
-              timeoutMs: 4000,
+        let steps = [];
+        try {
+          steps = await readLiveSubagentSteps(
+            { env, fetchFn },
+            ['GetCascadeTrajectorySteps', req],
+            {
+              version: policy.version,
+              ttlMs: LIVE_PROGRESS_TTL_MS,
+              usable: (value) => Array.isArray(value) && value.length > 0,
               fresh: isFresh,
-            }).catch(() => ({ ok: false }));
-            return res.ok && Array.isArray(res.data?.steps) ? res.data.steps : [];
-          }
-        ).catch(() => []);
+            },
+            async () => {
+              const res = await Promise.resolve(
+                callLanguageServer('GetCascadeTrajectorySteps', req, {
+                  env,
+                  fetchFn,
+                  timeoutMs: 4000,
+                  fresh: isFresh,
+                })
+              ).catch(() => ({ ok: false }));
+              return res.ok && Array.isArray(res.data?.steps) ? res.data.steps : [];
+            }
+          );
+        } catch {
+          steps = [];
+        }
         if (!Array.isArray(steps) || steps.length === 0) return;
         item.progress = subagentCardsCore.extractSubagentProgressFromSteps(steps);
         item.liveStepCount = Math.max(item.stepCount, stepOffset + steps.length);
@@ -367,13 +385,17 @@ async function getCliAgentTimeline(
   const parentId = cliRef.parentConversationId;
   const baseOffset = Math.max(0, cliRef.stepIndex - 1);
   const [sumRes, firstRes] = await Promise.all([
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
+    Promise.resolve(
+      callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh })
+    ).catch(() => ({
       ok: false,
     })),
-    callLanguageServer(
-      'GetCascadeTrajectorySteps',
-      { cascadeId: parentId, stepOffset: baseOffset },
-      { env, fetchFn, timeoutMs: 4000, fresh: isFresh }
+    Promise.resolve(
+      callLanguageServer(
+        'GetCascadeTrajectorySteps',
+        { cascadeId: parentId, stepOffset: baseOffset },
+        { env, fetchFn, timeoutMs: 4000, fresh: isFresh }
+      )
     ).catch(() => ({ ok: false })),
   ]);
 
@@ -480,15 +502,19 @@ async function getSubagentTimelineApi({
 
   const stepsReq = { cascadeId: id, stepOffset: 0 };
   const [sumRes, stepsRes] = await Promise.all([
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
+    Promise.resolve(
+      callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh })
+    ).catch(() => ({
       ok: false,
     })),
-    callLanguageServer('GetCascadeTrajectorySteps', stepsReq, {
-      env,
-      fetchFn,
-      timeoutMs: 4000,
-      fresh: isFresh,
-    }).catch(() => ({ ok: false })),
+    Promise.resolve(
+      callLanguageServer('GetCascadeTrajectorySteps', stepsReq, {
+        env,
+        fetchFn,
+        timeoutMs: 4000,
+        fresh: isFresh,
+      })
+    ).catch(() => ({ ok: false })),
   ]);
 
   const firstPayload = stepsRes.ok ? extractStepsPayload(stepsRes.data) : { steps: null, totalSteps: 0, hasMore: null };
