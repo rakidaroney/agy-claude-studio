@@ -196,7 +196,7 @@ async function getSubagentsListApi({
       { pageSize: 30, includeArchived: false },
       { env, fetchFn, fresh: isFresh, respectFailureCooldown: true }
     ).catch(() => ({ ok: false, reason: 'fetch_failed' })),
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500, fresh: isFresh }).catch(() => ({
+    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
       ok: false,
       reason: 'fetch_failed',
     })),
@@ -281,7 +281,7 @@ async function getSubagentsListApi({
             const res = await callLanguageServer('GetCascadeTrajectorySteps', req, {
               env,
               fetchFn,
-              timeoutMs: 2500,
+              timeoutMs: 4000,
               fresh: isFresh,
             }).catch(() => ({ ok: false }));
             if (!res.ok) return [];
@@ -334,7 +334,7 @@ async function getSubagentsListApi({
             const res = await callLanguageServer('GetCascadeTrajectorySteps', req, {
               env,
               fetchFn,
-              timeoutMs: 2500,
+              timeoutMs: 4000,
               fresh: isFresh,
             }).catch(() => ({ ok: false }));
             return res.ok && Array.isArray(res.data?.steps) ? res.data.steps : [];
@@ -367,7 +367,7 @@ async function getCliAgentTimeline(
   const parentId = cliRef.parentConversationId;
   const baseOffset = Math.max(0, cliRef.stepIndex - 1);
   const [sumRes, firstRes] = await Promise.all([
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500, fresh: isFresh }).catch(() => ({
+    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
       ok: false,
     })),
     callLanguageServer(
@@ -480,7 +480,7 @@ async function getSubagentTimelineApi({
 
   const stepsReq = { cascadeId: id, stepOffset: 0 };
   const [sumRes, stepsRes] = await Promise.all([
-    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500, fresh: isFresh }).catch(() => ({
+    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 4500, fresh: isFresh }).catch(() => ({
       ok: false,
     })),
     callLanguageServer('GetCascadeTrajectorySteps', stepsReq, {

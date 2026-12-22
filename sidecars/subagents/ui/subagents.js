@@ -68,6 +68,9 @@
     pendingFocusId: '',
     inFlight: false,
     pendingRefresh: false,
+    consecutiveFailures: 0,
+    lastListSig: '',
+    lastActivityRefreshAt: 0,
     pollTimer: 0,
     elapsedTimer: 0,
     elapsedRefs: new Map(),
@@ -283,9 +286,13 @@
         renderList();
         if (state.selectedId && state.selectedItem) renderDetailHead(state.selectedItem);
         break;
-      case 'ag-cs:subagent-activity':
-        void refreshAll({ fresh: true });
+      case 'ag-cs:subagent-activity': {
+        const now = Date.now();
+        if (!state.pendingFocusId && now - state.lastActivityRefreshAt < 1000) return;
+        state.lastActivityRefreshAt = now;
+        void refreshAll({ fresh: false });
         break;
+      }
       case 'ag-cs:focus-subagent': {
         if (typeof msg.subagentId !== 'string') return;
         const id = msg.subagentId.trim();
@@ -341,6 +348,7 @@
     if (!lang || lang === state.lang) return;
     state.lang = lang;
     root.setAttribute('data-lang', lang);
+    state.lastListSig = '';
     renderHeader();
     renderFilters();
     if (!opts || !opts.soft) renderList();
@@ -389,6 +397,7 @@
 
   function setFilter(key) {
     state.filter = key;
+    state.lastListSig = '';
     renderFilters();
     renderList();
   }
@@ -421,8 +430,58 @@
 
   // ── list rendering ───────────────────────────────────────────────────────
 
+  function computeListSignature(items) {
+    const parts = [
+      state.available ? '1' : '0',
+      state.filter,
+      state.selectedId || '',
+      state.activeConversationId || '',
+      state.lang,
+    ];
+    for (const item of items) {
+      if (!item) {
+        parts.push('-');
+        continue;
+      }
+      const progress = item.progress && typeof item.progress === 'object' ? item.progress : null;
+      const activity = progress && progress.activity && typeof progress.activity === 'object' ? progress.activity : null;
+      const checklist = progress && progress.checklist && typeof progress.checklist === 'object' ? progress.checklist : null;
+      parts.push([
+        item.id || '',
+        item.state || '',
+        item.title || '',
+        item.kind || '',
+        item.cliLabel || '',
+        item.model || '',
+        item.exitCode == null ? '' : item.exitCode,
+        item.parentTitle || '',
+        Number(item.stepCount) || 0,
+        Number(item.liveStepCount) || 0,
+        (activity && activity.kind) || '',
+        (activity && activity.detail) || '',
+        (progress && progress.focusText) || '',
+        checklist ? (Number(checklist.done) || 0) : '',
+        checklist ? (Number(checklist.total) || 0) : '',
+        checklist ? (checklist.currentTitle || '') : '',
+      ].join(':'));
+    }
+    return parts.join('|');
+  }
+
   function renderList() {
     if (!els.list) return;
+    const items = state.available ? visibleItems() : [];
+    const sig = computeListSignature(items);
+    if (
+      state.available &&
+      items.length > 0 &&
+      sig === state.lastListSig &&
+      els.list.childNodes.length === items.length
+    ) {
+      updateElapsedTexts();
+      return;
+    }
+    state.lastListSig = sig;
     const copy = getCopy();
     state.elapsedRefs.clear();
     clear(els.list);
@@ -430,7 +489,6 @@
       showEmpty(getUi().unavailable);
       return;
     }
-    const items = visibleItems();
     if (items.length === 0) {
       showEmpty(emptyText());
       return;
@@ -1129,6 +1187,7 @@
     if (!id) return;
     const changed = state.selectedId !== id;
     state.selectedId = id;
+    state.lastListSig = '';
     if (changed) resetSelectionState();
     const item = findItem(id);
     if (item) state.selectedItem = item;
@@ -1171,13 +1230,19 @@
   // ── list fetch + polling ─────────────────────────────────────────────────
 
   function applyList(data) {
-    if (!data || data.ok === false) {
+    if (!data || data.ok === false || data.available === false) {
+      state.consecutiveFailures += 1;
+      if (state.items.length > 0 && state.consecutiveFailures < 3) {
+        state.available = true;
+        return false;
+      }
       state.available = false;
       state.items = [];
       state.runningCount = 0;
       state.totalCount = 0;
-      return;
+      return false;
     }
+    state.consecutiveFailures = 0;
     if (data.language) setLang(data.language, { soft: true });
     if (!state.activeConversationId && typeof data.activeConversationId === 'string') {
       state.activeConversationId = data.activeConversationId.trim();
@@ -1189,6 +1254,7 @@
       ? Number(data.runningCount)
       : state.items.filter((item) => isActiveState(item.state)).length;
     state.totalCount = Number.isFinite(Number(data.totalCount)) ? Number(data.totalCount) : state.items.length;
+    return true;
   }
 
   function pickDefaultSelection() {
@@ -1211,7 +1277,7 @@
         fresh: Boolean(opts.fresh),
         maxItems: 60,
       });
-      applyList(data);
+      if (!applyList(data) && state.items.length > 0) return;
 
       const prevSelected = state.selectedId;
       const focusRequested = Boolean(state.pendingFocusId);
@@ -1224,6 +1290,7 @@
       if (!target && isWide() && state.items.length) target = pickDefaultSelection();
       if (target !== prevSelected) resetSelectionState();
       state.selectedId = target || '';
+      if (!state.selectedId && !isWide()) setView('list');
       if (state.selectedId && (focusRequested || !prevSelected)) setView('detail');
 
       renderHeader();

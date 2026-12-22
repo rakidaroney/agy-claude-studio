@@ -34,6 +34,7 @@
   let seenCliConversations = new Set();
   let cliRunningCount = 0;
   let cliTotalCount = 0;
+  let nativeSigPart = '';
   let cliSigPart = '';
   let messageAttached = false;
   const iframeBridge = {
@@ -556,6 +557,17 @@
     messageAttached = false;
   }
 
+  function updateCombinedActivity() {
+    const nativeRunning = Number(lastReconcile.runningCount) || 0;
+    const nativeTotal = Number(lastReconcile.totalCount) || 0;
+    lastActivity = {
+      runningCount: nativeRunning + cliRunningCount,
+      totalCount: nativeTotal + cliTotalCount,
+    };
+    lastActivitySig =
+      lastActivity.runningCount + '|' + lastActivity.totalCount + '|' + nativeSigPart + '|' + cliSigPart;
+  }
+
   function reconcileFromSource(source) {
     const core = getCore();
     if (!core || typeof core.reconcileSubagentCards !== 'function') return;
@@ -593,14 +605,14 @@
 
     const runningCount = countActiveCards(visible);
     lastReconcile = { count: visible.length, runningCount, totalCount: cards.size };
-    lastActivity = { runningCount: runningCount + cliRunningCount, totalCount: cards.size + cliTotalCount };
     const parts = [];
     for (const [id, card] of cards) {
       if (!card) continue;
       parts.push(id + ':' + (card.state || '') + ':' + (Number(card.stepCount) || 0));
     }
     parts.sort();
-    lastActivitySig = lastActivity.runningCount + '|' + lastActivity.totalCount + '|' + parts.join(',') + '|' + cliSigPart;
+    nativeSigPart = parts.join(',');
+    updateCombinedActivity();
 
     if (newlyActiveIds.length > 0) {
       pendingFocusSubagentId = newlyActiveIds[newlyActiveIds.length - 1];
@@ -671,13 +683,7 @@
     }
     parts.sort();
     cliSigPart = 'cli:' + cliRunningCount + '|' + cliTotalCount + '|' + parts.join(',');
-    const nativeRunning = Number(lastReconcile.runningCount) || 0;
-    const nativeTotal = Number(lastReconcile.totalCount) || 0;
-    lastActivity = {
-      runningCount: nativeRunning + cliRunningCount,
-      totalCount: nativeTotal + cliTotalCount,
-    };
-    lastActivitySig = lastActivity.runningCount + '|' + lastActivity.totalCount + '|' + cliSigPart;
+    updateCombinedActivity();
 
     if (newlyActiveIds.length > 0) {
       pendingFocusSubagentId = newlyActiveIds[newlyActiveIds.length - 1];
@@ -737,6 +743,7 @@
     seenCliConversations = new Set();
     cliRunningCount = 0;
     cliTotalCount = 0;
+    nativeSigPart = '';
     cliSigPart = '';
   }
 

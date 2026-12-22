@@ -1152,6 +1152,7 @@ function timelineFor(cascadeId) {
 function runSubagentsUi(options) {
   const opts = options || {};
   const listFixture = opts.listFixture || LIST_FIXTURE;
+  const listFactory = typeof opts.listFactory === 'function' ? opts.listFactory : null;
   const timelineFactory = opts.timelineFactory || timelineFor;
   const dom = createMockDom();
   if (opts.wide) {
@@ -1163,7 +1164,7 @@ function runSubagentsUi(options) {
     const body = opts && opts.body ? JSON.parse(opts.body) : {};
     calls.push({ url, body });
     let payload;
-    if (url === '/api/subagents/list') payload = listFixture;
+    if (url === '/api/subagents/list') payload = listFactory ? listFactory(body) : listFixture;
     else if (url === '/api/subagents/timeline') payload = timelineFactory(body.cascadeId);
     else payload = { ok: true, status: 'focused' };
     return { ok: true, status: 200, json: async () => payload };
@@ -1386,6 +1387,79 @@ test('subagents UI auto-selects the first running subagent on wide layouts', asy
   assert.deepEqual(selectedCardIds(doc), ['s-cur-run']);
   assert.equal(firstByClass(doc.getElementById('sa-detail-head'), 'sa-detail-title').textContent, '当前运行任务');
   assert.ok(doc.getElementById('sa-stream').children.length > 0);
+});
+
+test('subagents UI preserves cards and detail across transient list failures and recovers to list view after 3 failures', async () => {
+  let listPayload = LIST_FIXTURE;
+  const { dom } = runSubagentsUi({
+    listFactory: () => listPayload,
+  });
+  await flushAsync();
+  const doc = dom.doc;
+  const list = doc.getElementById('sa-list');
+  assert.equal(nodesByClass(list, 'sa-card').length, 3);
+
+  cardById(doc, 's-cur-run').click();
+  await flushAsync();
+  assert.equal(doc.getElementById('sa-main').dataset.view, 'detail');
+  const originalCard = cardById(doc, 's-cur-run');
+  const detailTitle = firstByClass(doc.getElementById('sa-detail-head'), 'sa-detail-title');
+  assert.equal(detailTitle.textContent, '当前运行任务');
+
+  // Failure 1: available:false transient hiccup preserves stale items + detail.
+  listPayload = {
+    ok: true,
+    available: false,
+    language: 'zh-CN',
+    items: [],
+    runningCount: 0,
+    totalCount: 0,
+  };
+  doc.getElementById('sa-refresh').click();
+  await flushAsync();
+  assert.equal(nodesByClass(list, 'sa-card').length, 3, 'cards preserved on first transient failure');
+  assert.equal(cardById(doc, 's-cur-run'), originalCard, 'card DOM preserved');
+  assert.equal(doc.getElementById('sa-main').dataset.view, 'detail');
+  assert.equal(firstByClass(doc.getElementById('sa-detail-head'), 'sa-detail-title').textContent, '当前运行任务');
+  assert.deepEqual(selectedCardIds(doc), ['s-cur-run']);
+
+  // Failure 2: null response still preserves stale items.
+  listPayload = null;
+  doc.getElementById('sa-refresh').click();
+  await flushAsync();
+  assert.equal(nodesByClass(list, 'sa-card').length, 3, 'cards preserved on second transient failure');
+  assert.equal(doc.getElementById('sa-main').dataset.view, 'detail');
+
+  // Failure 3: after 3 consecutive failures, switch cleanly to list view with unavailable message.
+  doc.getElementById('sa-refresh').click();
+  await flushAsync();
+  assert.equal(nodesByClass(list, 'sa-card').length, 0);
+  assert.equal(doc.getElementById('sa-main').dataset.view, 'list', 'never stuck on an empty detail view');
+  const empty = doc.getElementById('sa-empty');
+  assert.equal(empty.hidden, false);
+  assert.ok(empty.textContent.includes('暂时无法读取子代理'));
+});
+
+test('subagents UI reuses existing .sa-card DOM nodes when consecutive list polls are identical', async () => {
+  const { dom } = runSubagentsUi();
+  await flushAsync();
+  const doc = dom.doc;
+  const list = doc.getElementById('sa-list');
+  const cardsBefore = nodesByClass(list, 'sa-card');
+  assert.equal(cardsBefore.length, 3);
+  const firstCard = cardById(doc, 's-cur-run');
+  const bgCard = cardById(doc, 's-bg-run');
+
+  doc.getElementById('sa-refresh').click();
+  await flushAsync();
+
+  assert.equal(cardById(doc, 's-cur-run'), firstCard, 'card DOM node reused across identical poll');
+  assert.equal(cardById(doc, 's-bg-run'), bgCard, 'card DOM node reused across identical poll');
+  const cardsAfter = nodesByClass(list, 'sa-card');
+  assert.equal(cardsAfter.length, cardsBefore.length);
+  for (let i = 0; i < cardsAfter.length; i += 1) {
+    assert.equal(cardsAfter[i], cardsBefore[i], `card ${i} DOM node reused`);
+  }
 });
 
 test('subagents UI renders cli-agent cards with native badges, model meta, task prompt and tool IO', async () => {

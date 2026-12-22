@@ -1480,6 +1480,39 @@ test('repeated updates for the same subagent never reopen the pane or resend foc
   assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 1);
 });
 
+test('interleaved native sync and CLI trajectory payloads keep activity signature stable without duplicate messages', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'native-run': subSummary(2, { parent: 'p1', role: 'Native Worker', createdTime: 100 }),
+  });
+  f.api.syncSubagentCards();
+
+  const runningStep = {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    status: 'CORTEX_STEP_STATUS_RUNNING',
+    metadata: { createdAt: '2026-12-22T03:00:00Z', toolSummary: 'CLI task' },
+    runCommand: { commandLine: 'qodercli -p "CLI task" --model sonnet' },
+  };
+  const payload = { steps: [runningStep], stepOffset: 0 };
+  f.api.onActiveTrajectoryPayload('p1', payload);
+
+  const activities = frame.messagesOfType('ag-cs:subagent-activity');
+  assert.equal(activities.length, 2);
+  assert.deepEqual(activities.at(-1), { type: 'ag-cs:subagent-activity', runningCount: 2, totalCount: 2 });
+
+  for (let i = 0; i < 4; i += 1) {
+    f.api.syncSubagentCards();
+    f.api.onActiveTrajectoryPayload('p1', payload);
+  }
+  assert.equal(
+    frame.messagesOfType('ag-cs:subagent-activity').length,
+    2,
+    'unchanged native + CLI activity must not oscillate signatures or resend messages'
+  );
+});
+
 test('pending focus is delivered once the subagents iframe mounts', (t) => {
   const f = createRendererFixture(t);
   f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
