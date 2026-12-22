@@ -60,6 +60,41 @@
     /memory[\s_-]*palace/i,
     /\batlas\b/i,
   ];
+  const CLI_AGENT_LABELS = {
+    qodercli: 'Qoder CLI',
+    codex: 'Codex CLI',
+    kimi: 'Kimi CLI',
+    grok: 'Grok CLI',
+    hermes: 'Hermes CLI',
+    claude: 'Claude CLI',
+  };
+  const CLI_AGENT_MAX_OUTPUT_CHARS = 12000;
+  const CLI_VALUE_LONG_FLAGS = new Set([
+    '--model',
+    '--cwd',
+    '--cd',
+    '--prompt',
+    '--single',
+    '--permission-mode',
+    '--sandbox',
+    '--config',
+    '--output-format',
+    '--output-last-message',
+    '--agent',
+    '--max-turns',
+    '--system-prompt',
+    '--append-system-prompt',
+    '--session',
+    '--session-id',
+    '--profile',
+    '--work-dir',
+    '--workdir',
+    '--allowed-tools',
+    '--disallowed-tools',
+    '--add-dir',
+    '--fallback-model',
+    '--image',
+  ]);
 
   function unwrapSummary(value) {
     let current = value;
@@ -549,6 +584,8 @@
       if (raw === 1) return 'CORTEX_STEP_STATUS_PENDING';
       if (raw === 2) return 'CORTEX_STEP_STATUS_RUNNING';
       if (raw === 3) return 'CORTEX_STEP_STATUS_DONE';
+      if (raw === 4) return 'CORTEX_STEP_STATUS_ERROR';
+      if (raw === 5) return 'CORTEX_STEP_STATUS_CANCELED';
       return '';
     }
     return String(raw || '').trim().toUpperCase();
@@ -1664,6 +1701,1088 @@
     };
   }
 
+  function stripAnsi(text) {
+    if (text == null) return '';
+    return String(text)
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+  }
+
+  function parseCliAgentId(rawId) {
+    if (rawId == null) return null;
+    const match = /^cli:([^:\s]+):(\d+)$/.exec(String(rawId).trim());
+    if (!match) return null;
+    const parentConversationId = match[1];
+    if (!parentConversationId || parentConversationId.includes('..')) return null;
+    const stepIndex = Number(match[2]);
+    if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) return null;
+    return { parentConversationId, stepIndex };
+  }
+
+  function extractCliHeredoc(commandLine) {
+    const lines = String(commandLine == null ? '' : commandLine).split(/\r?\n/);
+    const shellLines = [];
+    const bodies = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const match = /<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_-]*))/.exec(line);
+      if (!match) {
+        shellLines.push(line);
+        i += 1;
+        continue;
+      }
+      shellLines.push(line);
+      const stripTabs = match[1] === '-';
+      const tag = match[2] || match[3] || match[4];
+      i += 1;
+      const body = [];
+      while (i < lines.length) {
+        const candidate = stripTabs ? lines[i].replace(/^\t+/, '') : lines[i];
+        if (candidate === tag) {
+          i += 1;
+          break;
+        }
+        body.push(lines[i]);
+        i += 1;
+      }
+      if (body.length > 0) bodies.push(body.join('\n'));
+    }
+    return { shellText: shellLines.join('\n'), heredocPrompt: bodies.join('\n') };
+  }
+
+  function splitCliShellSegments(text) {
+    const src = String(text == null ? '' : text);
+    const segments = [];
+    let current = '';
+    let quote = '';
+    for (let i = 0; i < src.length; i += 1) {
+      const ch = src[i];
+      if (quote === "'") {
+        current += ch;
+        if (ch === "'") quote = '';
+        continue;
+      }
+      if (quote === '"') {
+        if (ch === '\\' && i + 1 < src.length) {
+          current += ch + src[i + 1];
+          i += 1;
+          continue;
+        }
+        current += ch;
+        if (ch === '"') quote = '';
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < src.length) {
+        current += ch + src[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === '\n' || ch === ';') {
+        segments.push(current);
+        current = '';
+        continue;
+      }
+      if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
+        segments.push(current);
+        current = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        segments.push(current);
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    segments.push(current);
+    return segments;
+  }
+
+  function tokenizeCliSegment(segment) {
+    const text = String(segment || '');
+    const tokens = [];
+    let current = '';
+    let hasToken = false;
+    let quote = '';
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote === "'") {
+        if (ch === "'") quote = '';
+        else current += ch;
+        continue;
+      }
+      if (quote === '"') {
+        if (ch === '"') {
+          quote = '';
+          continue;
+        }
+        if (ch === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) {
+          current += text[i + 1];
+          i += 1;
+          continue;
+        }
+        current += ch;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+        hasToken = true;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < text.length) {
+        current += text[i + 1];
+        i += 1;
+        hasToken = true;
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        if (hasToken || current.length > 0) {
+          tokens.push(current);
+          current = '';
+          hasToken = false;
+        }
+        continue;
+      }
+      current += ch;
+      hasToken = true;
+    }
+    if (hasToken || current.length > 0) tokens.push(current);
+    return tokens;
+  }
+
+  function getCliBasename(token) {
+    const raw = String(token || '').split(/[\\/]/).filter(Boolean).pop() || '';
+    return raw.replace(/\.exe$/i, '');
+  }
+
+  function stripCliCommandWrappers(tokens) {
+    const list = Array.isArray(tokens) ? tokens : [];
+    const isAssignment = (token) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(token);
+    let i = 0;
+    while (i < list.length) {
+      while (i < list.length && isAssignment(list[i])) i += 1;
+      if (i >= list.length) return null;
+      const base = getCliBasename(list[i]).toLowerCase();
+      if (base === 'env') {
+        i += 1;
+        while (i < list.length) {
+          const token = list[i];
+          if (token === '--') {
+            i += 1;
+            break;
+          }
+          if (token === '-u' || token === '--unset') {
+            i += 2;
+            continue;
+          }
+          if (token.startsWith('-') || isAssignment(token)) {
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        continue;
+      }
+      if (base === 'nohup' || base === 'time') {
+        i += 1;
+        while (i < list.length && list[i].startsWith('-')) i += 1;
+        continue;
+      }
+      if (base === 'nice') {
+        i += 1;
+        while (i < list.length && list[i].startsWith('-')) {
+          if (list[i] === '-n') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (base === 'timeout') {
+        i += 1;
+        while (i < list.length) {
+          const token = list[i];
+          if (token === '--') {
+            i += 1;
+            break;
+          }
+          if (token === '-s' || token === '-k' || token === '--signal' || token === '--kill-after') {
+            i += 2;
+            continue;
+          }
+          if (token.startsWith('-')) {
+            i += 1;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        continue;
+      }
+      return { executable: list[i], args: list.slice(i + 1) };
+    }
+    return null;
+  }
+
+  function isCliRedirectionToken(token) {
+    const value = String(token || '');
+    if (value === '&') return true;
+    return /^(?:\d*>>?|\d*<|&>|\d*>&\d+|<<-?.*)$/.test(value);
+  }
+
+  function parseCliAgentArgs(args) {
+    const list = Array.isArray(args) ? args : [];
+    const flags = new Set();
+    const positionals = [];
+    const promptCandidates = [];
+    let model = '';
+    let workdir = '';
+    let endOfOptions = false;
+    let i = 0;
+    const readValue = (inline) => {
+      if (inline != null) return { value: inline, consumed: 0 };
+      if (i + 1 < list.length) {
+        const next = String(list[i + 1] ?? '');
+        if (
+          !isCliRedirectionToken(next) &&
+          !(next.startsWith('-') && next.length > 1 && !/^-\d+$/.test(next))
+        ) {
+          return { value: next, consumed: 1 };
+        }
+      }
+      return { value: null, consumed: 0 };
+    };
+    while (i < list.length) {
+      const raw = String(list[i] ?? '');
+      if (endOfOptions) {
+        positionals.push(raw);
+        i += 1;
+        continue;
+      }
+      if (raw === '--') {
+        endOfOptions = true;
+        i += 1;
+        continue;
+      }
+      if (isCliRedirectionToken(raw)) {
+        if (/^(?:\d*>>?|\d*<|<<-?)$/.test(raw) && i + 1 < list.length) i += 1;
+        i += 1;
+        continue;
+      }
+      if (raw.startsWith('--') && raw.length > 2) {
+        const eq = raw.indexOf('=');
+        const name = (eq >= 0 ? raw.slice(0, eq) : raw).toLowerCase();
+        const inline = eq >= 0 ? raw.slice(eq + 1) : null;
+        flags.add(name);
+        if (name === '--model') {
+          const res = readValue(inline);
+          if (res.value != null) model = res.value;
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (name === '--cwd' || name === '--work-dir' || name === '--workdir') {
+          const res = readValue(inline);
+          if (res.value != null) workdir = res.value;
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (name === '--prompt' || name === '--single') {
+          const res = readValue(inline);
+          if (res.value != null) promptCandidates.push(res.value);
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (CLI_VALUE_LONG_FLAGS.has(name)) {
+          const res = readValue(inline);
+          i += 1 + res.consumed;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      if (raw.startsWith('-') && raw.length > 1 && !/^-\d+$/.test(raw)) {
+        const lower = raw.toLowerCase();
+        flags.add(lower);
+        if (raw === '-m') {
+          const res = readValue(null);
+          if (res.value != null) model = res.value;
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (raw === '-w' || raw === '-C') {
+          const res = readValue(null);
+          if (res.value != null) workdir = res.value;
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (raw === '-p' || raw === '-q') {
+          const res = readValue(null);
+          if (res.value != null) promptCandidates.push(res.value);
+          i += 1 + res.consumed;
+          continue;
+        }
+        if (raw === '-s' || raw === '-a' || raw === '-i') {
+          const res = readValue(null);
+          i += 1 + res.consumed;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+      positionals.push(raw);
+      i += 1;
+    }
+    return {
+      flags,
+      positionals,
+      model: model.trim(),
+      workdir: workdir.trim(),
+      promptCandidates,
+    };
+  }
+
+  function isCliAgentInvocation(cliTool, parsed) {
+    const flags = parsed.flags;
+    const first = String(parsed.positionals[0] || '').trim().toLowerCase();
+    const hasAny = (...names) => names.some((name) => flags.has(name));
+    const rejectHelpVersion = hasAny('--help', '-h', '--version', '-v');
+
+    if (cliTool === 'qodercli') {
+      if (rejectHelpVersion || flags.has('--list-models')) return false;
+      if (first === 'login' || first === 'logout' || first === 'auth' || first === 'config') return false;
+      const execFlags = [
+        '-p',
+        '--print',
+        '-m',
+        '--model',
+        '-w',
+        '--cwd',
+        '-r',
+        '--resume',
+        '-c',
+        '--continue',
+        '--permission-mode',
+      ];
+      return hasAny(...execFlags) || parsed.positionals.length > 0;
+    }
+    if (cliTool === 'codex') {
+      if (rejectHelpVersion || first === 'login') return false;
+      return first === 'exec' || hasAny('-p', '--prompt');
+    }
+    if (cliTool === 'kimi') {
+      if (rejectHelpVersion || first === 'login' || first === 'doctor') return false;
+      return hasAny('-p', '--print', '--prompt');
+    }
+    if (cliTool === 'grok') {
+      if (rejectHelpVersion || first === 'login' || first === 'doctor') return false;
+      return hasAny('-p', '--single', '--prompt');
+    }
+    if (cliTool === 'hermes') {
+      if (rejectHelpVersion) return false;
+      return first === 'chat' || hasAny('-q', '-z');
+    }
+    if (cliTool === 'claude') {
+      if (rejectHelpVersion) return false;
+      return hasAny('-p', '--print');
+    }
+    return false;
+  }
+
+  function selectCliAgentPrompt({ heredocPrompt, promptCandidates, positionals, cliTool }) {
+    const heredoc = String(heredocPrompt || '').trim();
+    if (heredoc) return heredoc;
+    for (let i = 0; i < promptCandidates.length; i += 1) {
+      const candidate = String(promptCandidates[i] ?? '').trim();
+      if (candidate) return candidate;
+    }
+    const rest = Array.isArray(positionals) ? positionals.slice() : [];
+    if (rest.length > 0) {
+      const first = String(rest[0] || '').trim().toLowerCase();
+      if ((cliTool === 'codex' && first === 'exec') || (cliTool === 'hermes' && first === 'chat')) {
+        rest.shift();
+      }
+    }
+    return rest.join(' ').trim();
+  }
+
+  function detectCliAgentCommand(commandLine) {
+    if (commandLine == null) return null;
+    const raw = String(commandLine);
+    if (!raw.trim()) return null;
+    const { shellText, heredocPrompt } = extractCliHeredoc(raw);
+    const segments = splitCliShellSegments(shellText);
+    for (let s = 0; s < segments.length; s += 1) {
+      const segment = String(segments[s] || '').trim();
+      if (!segment) continue;
+      const tokens = tokenizeCliSegment(segment);
+      if (!tokens.length) continue;
+      const wrapped = stripCliCommandWrappers(tokens);
+      if (!wrapped) continue;
+      const cliTool = getCliBasename(wrapped.executable).toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(CLI_AGENT_LABELS, cliTool)) continue;
+      const parsed = parseCliAgentArgs(wrapped.args);
+      if (!isCliAgentInvocation(cliTool, parsed)) continue;
+      const promptText = selectCliAgentPrompt({
+        heredocPrompt,
+        promptCandidates: parsed.promptCandidates,
+        positionals: parsed.positionals,
+        cliTool,
+      });
+      return {
+        cliTool,
+        cliLabel: CLI_AGENT_LABELS[cliTool],
+        model: parsed.model,
+        workdir: parsed.workdir,
+        promptText,
+        matchedSegment: segment,
+      };
+    }
+    return null;
+  }
+
+  function pickCliString(values) {
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (value == null || typeof value === 'object') continue;
+      const text = String(value).trim();
+      if (text) return text;
+    }
+    return '';
+  }
+
+  function coerceCliOutputText(value) {
+    if (typeof value === 'string') return value;
+    if (value == null) return '';
+    if (typeof value === 'object') {
+      if (!Array.isArray(value) && ('full' in value || 'truncated' in value)) {
+        if (typeof value.full === 'string' && value.full.trim()) return value.full;
+        if (typeof value.truncated === 'string' && value.truncated.trim()) return value.truncated;
+        return '';
+      }
+      return extractDisplayText(value);
+    }
+    if (typeof value === 'bigint') return value.toString();
+    return String(value);
+  }
+
+  function firstNonEmptyCliOutput(candidates) {
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i];
+      if (candidate == null) continue;
+      const text = coerceCliOutputText(candidate);
+      if (text && text.trim()) return text;
+    }
+    return '';
+  }
+
+  function toCliExitCode(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
+    if (typeof value === 'bigint') {
+      const num = Number(value);
+      return Number.isFinite(num) ? Math.trunc(num) : null;
+    }
+    if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+    return null;
+  }
+
+  function pickCliExitCode(values) {
+    for (let i = 0; i < values.length; i += 1) {
+      const code = toCliExitCode(values[i]);
+      if (code != null) return code;
+    }
+    return null;
+  }
+
+  function parseCliExitCodeFromText(text) {
+    const raw = stripAnsi(String(text || ''));
+    if (!raw.trim()) return null;
+    const patterns = [
+      /(?:command\s+)?exited\s+with\s+(?:code|status)\s+(-?\d+)/i,
+      /\bexit[\s_-]*code\s*[:=]?\s*(-?\d+)/i,
+      /\bexitCode["']?\s*[:=]\s*(-?\d+)/i,
+    ];
+    for (let i = 0; i < patterns.length; i += 1) {
+      const match = patterns[i].exec(raw);
+      if (match) {
+        const code = Number(match[1]);
+        if (Number.isFinite(code)) return code;
+      }
+    }
+    return null;
+  }
+
+  function findCliTaskId(text) {
+    const raw = stripAnsi(String(text || ''));
+    if (!raw.trim()) return '';
+    const full = /(?:^|[\s"'(=])([^\s"'()<>=]+\/task-\d+)/i.exec(raw);
+    if (full && full[1]) return full[1].replace(/[),.;]+$/, '');
+    const bare = /(?:^|[\s"'(=])(task-\d+)/i.exec(raw);
+    return bare && bare[1] ? bare[1].replace(/[),.;]+$/, '') : '';
+  }
+
+  function findCliTaskLogPath(text) {
+    const raw = stripAnsi(String(text || ''));
+    if (!raw.trim()) return '';
+    const regex = /(?:file:\/\/)?[^\s"'`<>]*\.system_generated[\\/]tasks[\\/]task-\d+\.log/gi;
+    let match = null;
+    let last = '';
+    while ((match = regex.exec(raw)) !== null) last = match[0];
+    return last ? last.replace(/[),.;]+$/, '') : '';
+  }
+
+  function isCliSystemMessageStep(step) {
+    if (!step || typeof step !== 'object') return false;
+    const type = getStepType(step);
+    if (type === 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' || type === 'SYSTEM_MESSAGE') return true;
+    return step.step?.case === 'systemMessage';
+  }
+
+  function isCliRunCommandStep(step) {
+    if (!step || typeof step !== 'object') return false;
+    const type = getStepType(step);
+    if (type === 'CORTEX_STEP_TYPE_RUN_COMMAND' || type === 'RUN_COMMAND') return true;
+    if (step.step?.case === 'runCommand') return true;
+    if (step.runCommand && typeof step.runCommand === 'object') return true;
+    const toolCall = getStepToolCall(step);
+    if (String(toolCall?.name || '').trim().toLowerCase() !== 'run_command') return false;
+    return (
+      type === 'CORTEX_STEP_TYPE_GENERIC' ||
+      type === 'GENERIC' ||
+      step.step?.case === 'generic' ||
+      Boolean(step.generic && typeof step.generic === 'object') ||
+      !type
+    );
+  }
+
+  function parseCliBackgroundCompletion(step, fallbackNow) {
+    if (!step || typeof step !== 'object') return null;
+    const metadata = step.metadata && typeof step.metadata === 'object' ? step.metadata : {};
+    const nestedVal = step.step && step.step.value && typeof step.step.value === 'object'
+      ? step.step.value
+      : {};
+    const nestedMeta = nestedVal.metadata && typeof nestedVal.metadata === 'object'
+      ? nestedVal.metadata
+      : {};
+    const rawText = getSystemMessageRawText(step);
+    const text = stripAnsi(rawText).replace(/<\/?SYSTEM_MESSAGE>/gi, '').trim();
+    const sourceSteps = Array.isArray(metadata.sourceSteps)
+      ? metadata.sourceSteps
+      : (Array.isArray(nestedMeta.sourceSteps) ? nestedMeta.sourceSteps : []);
+    const sourceStep = sourceSteps[0] && typeof sourceSteps[0] === 'object' ? sourceSteps[0] : null;
+    let sourceStepIndex = null;
+    if (sourceStep) {
+      const rawIndex = sourceStep.stepIndex ?? sourceStep.step_index ?? sourceStep.index;
+      const num = Number(rawIndex);
+      if (Number.isFinite(num) && num >= 0 && Math.floor(num) === num) sourceStepIndex = num;
+    }
+    const taskId =
+      findCliTaskId(text) ||
+      pickCliString([metadata.taskId, metadata.task_id, nestedMeta.taskId, nestedVal.taskId]);
+    const isCompletion =
+      Boolean(taskId) ||
+      /finished\s+with\s+result\s*:/i.test(text) ||
+      sourceStepIndex != null;
+    if (!isCompletion) return null;
+
+    let resultText = '';
+    const marker = /finished\s+with\s+result\s*:/i.exec(text);
+    if (marker) {
+      resultText = text.slice(marker.index + marker[0].length).trim();
+    } else {
+      const contentIdx = text.search(/\bcontent\s*=/i);
+      if (contentIdx >= 0) {
+        resultText = text.slice(contentIdx).replace(/^content\s*=\s*/i, '').trim();
+      } else {
+        resultText = text;
+      }
+    }
+    resultText = resultText
+      .replace(/^Task\s+id\s+"[^"]*"\s*/i, '')
+      .replace(/<\/?SYSTEM_MESSAGE>/gi, '')
+      .trim();
+
+    let exitCode = pickCliExitCode([
+      metadata.exitCode,
+      metadata.exit_code,
+      nestedMeta.exitCode,
+      nestedMeta.exit_code,
+    ]);
+    if (exitCode == null) exitCode = parseCliExitCodeFromText(resultText || text);
+
+    const logPath =
+      findCliTaskLogPath(text) ||
+      pickCliString([
+        metadata.logPath,
+        metadata.taskLogPath,
+        metadata.outputPath,
+        nestedMeta.logPath,
+        nestedMeta.taskLogPath,
+        nestedVal.logPath,
+      ]);
+
+    let completedAtMs = firstTimestampMs([
+      metadata.completedAt,
+      metadata.completed_at,
+      metadata.createTime,
+      metadata.createdAt,
+      nestedMeta.completedAt,
+      nestedMeta.completed_at,
+      nestedMeta.createTime,
+      nestedMeta.createdAt,
+      step.completedAt,
+      step.createdAt,
+    ]);
+    if (!completedAtMs) {
+      const match = /\btimestamp\s*=\s*([^\s\]"']+)/i.exec(text);
+      if (match) completedAtMs = parseTimestampMs(match[1]);
+    }
+    if (!completedAtMs) completedAtMs = fallbackNow;
+
+    return {
+      stepIndex: sourceStepIndex,
+      taskId,
+      exitCode,
+      resultText,
+      completedAtMs,
+      logPath,
+    };
+  }
+
+  function extractCliAgentsFromSteps(steps, options = {}) {
+    const list = Array.isArray(steps) ? steps : [];
+    const opts = options && typeof options === 'object' ? options : {};
+    const rawOffset = Number(opts.stepOffset);
+    const stepOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const parentConversationId = String(
+      opts.parentConversationId == null ? '' : opts.parentConversationId
+    ).trim();
+    const parentTitle = String(opts.parentTitle == null ? '' : opts.parentTitle).trim();
+    const isCurrentConversation = opts.isCurrentConversation === true;
+    const rawNow = Number(opts.now);
+    const now = Number.isFinite(rawNow) && rawNow > 0 ? rawNow : Date.now();
+
+    const completionsByStepIndex = new Map();
+    const completions = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const step = list[i];
+      if (!isCliSystemMessageStep(step)) continue;
+      const completion = parseCliBackgroundCompletion(step, now);
+      if (!completion) continue;
+      completions.push(completion);
+      if (completion.stepIndex != null) {
+        completionsByStepIndex.set(completion.stepIndex, completion);
+      }
+    }
+
+    const entries = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const step = list[i];
+      if (!isCliRunCommandStep(step)) continue;
+      const absIdx = stepOffset + i;
+      const runCommandVal = getStepValue(step, 'runCommand');
+      const genericVal = getStepValue(step, 'generic');
+      const commandStatusVal = getStepValue(step, 'commandStatus');
+      const toolCall = getStepToolCall(step);
+      const toolArgs = parseToolArguments(toolCall) || {};
+      const commandLine = String(
+        runCommandVal.commandLine ||
+        toolArgs.CommandLine ||
+        toolArgs.commandLine ||
+        toolArgs.Command ||
+        toolArgs.command ||
+        genericVal.commandLine ||
+        genericVal.args?.CommandLine ||
+        genericVal.args?.commandLine ||
+        step.commandLine ||
+        ''
+      ).trim();
+      if (!commandLine) continue;
+      const detected = detectCliAgentCommand(commandLine);
+      if (!detected) continue;
+
+      const toolSummary = stripAnsi(
+        pickCliString([
+          step.metadata?.toolSummary,
+          runCommandVal.toolSummary,
+          genericVal.toolSummary,
+          genericVal.args?.toolSummary,
+          toolArgs.toolSummary,
+          step.toolSummary,
+        ])
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const combinedOutput = firstNonEmptyCliOutput([
+        runCommandVal.combinedOutput,
+        runCommandVal.combined_output,
+        genericVal.combinedOutput,
+        genericVal.combined_output,
+        genericVal.output,
+        genericVal.result,
+        genericVal.response,
+        runCommandVal.output,
+        step.combinedOutput,
+        step.output,
+        step.result,
+        step.response,
+      ]);
+      const stdoutText = coerceCliOutputText(
+        runCommandVal.stdout ?? runCommandVal.stdOut ?? genericVal.stdout ?? step.stdout ?? ''
+      );
+      const stderrText = coerceCliOutputText(
+        runCommandVal.stderr ?? runCommandVal.stdErr ?? genericVal.stderr ?? step.stderr ?? ''
+      );
+      let outputText = combinedOutput;
+      if (!outputText.trim()) {
+        const parts = [];
+        if (stdoutText.trim()) parts.push(stdoutText);
+        if (stderrText.trim()) parts.push(stderrText);
+        outputText = parts.join('\n');
+      }
+      if (!outputText.trim()) outputText = extractTimelineStepOutput(step);
+
+      let taskId = pickCliString([
+        runCommandVal.taskId,
+        runCommandVal.task_id,
+        runCommandVal.backgroundTaskId,
+        runCommandVal.background_task_id,
+        genericVal.taskId,
+        genericVal.task_id,
+        step.taskId,
+        step.task_id,
+        step.metadata?.taskId,
+        step.metadata?.task_id,
+      ]);
+      if (!taskId) {
+        taskId = findCliTaskId([outputText, commandLine, toolSummary, stdoutText, stderrText].join('\n'));
+      }
+
+      let completion = null;
+      if (completionsByStepIndex.has(absIdx)) completion = completionsByStepIndex.get(absIdx);
+      if (!completion && completionsByStepIndex.has(i)) completion = completionsByStepIndex.get(i);
+      if (!completion && taskId) {
+        for (let c = 0; c < completions.length; c += 1) {
+          const candidate = completions[c];
+          if (!candidate || !candidate.taskId) continue;
+          const candidateTail = candidate.taskId.split('/').filter(Boolean).pop() || '';
+          const taskTail = taskId.split('/').filter(Boolean).pop() || '';
+          if (
+            candidate.taskId === taskId ||
+            candidate.taskId.endsWith('/' + taskId) ||
+            taskId.endsWith('/' + candidate.taskId) ||
+            (candidateTail && taskTail && candidateTail === taskTail)
+          ) {
+            completion = candidate;
+            break;
+          }
+        }
+      }
+      if (completion && !taskId && completion.taskId) taskId = completion.taskId;
+
+      const originalOutputText = outputText;
+      const backgrounded = /running as a background task/i.test(originalOutputText);
+      if (completion && completion.resultText && (!outputText.trim() || backgrounded)) {
+        outputText = completion.resultText;
+      }
+
+      let exitCode =
+        completion && completion.exitCode != null
+          ? completion.exitCode
+          : pickCliExitCode([
+              runCommandVal.exitCode,
+              runCommandVal.exit_code,
+              runCommandVal.exitcode,
+              commandStatusVal.exitCode,
+              commandStatusVal.exit_code,
+              genericVal.exitCode,
+              genericVal.exit_code,
+              step.exitCode,
+              step.exit_code,
+              step.metadata?.exitCode,
+              step.metadata?.exit_code,
+            ]);
+      if (exitCode == null) exitCode = parseCliExitCodeFromText(outputText);
+      if (exitCode == null) exitCode = parseCliExitCodeFromText(originalOutputText);
+
+      let logPath = pickCliString([
+        runCommandVal.logPath,
+        runCommandVal.taskLogPath,
+        runCommandVal.task_log_path,
+        genericVal.logPath,
+        genericVal.taskLogPath,
+        step._taskLogPath,
+        step.logPath,
+        step.metadata?.logPath,
+        step.metadata?.taskLogPath,
+        completion ? completion.logPath : '',
+      ]);
+      if (!logPath) {
+        logPath = findCliTaskLogPath(
+          [originalOutputText, commandLine, toolSummary, completion ? completion.resultText : ''].join('\n')
+        );
+      }
+
+      const statusRaw = normalizeActivityStatus(step);
+      const statusUpper = String(statusRaw || '').toUpperCase();
+      const statusShort = getShortStepStatus(step);
+      const userRejected =
+        Boolean(
+          step.userRejected === true ||
+          step.user_rejected === true ||
+          runCommandVal.userRejected === true ||
+          runCommandVal.user_rejected === true ||
+          genericVal.userRejected === true ||
+          genericVal.user_rejected === true ||
+          step.metadata?.userRejected === true
+        ) || statusUpper.includes('REJECT');
+      const timedOut = Boolean(
+        step.timedOut === true ||
+        step.timed_out === true ||
+        runCommandVal.timedOut === true ||
+        runCommandVal.timed_out === true ||
+        genericVal.timedOut === true ||
+        genericVal.timed_out === true ||
+        step.metadata?.timedOut === true ||
+        (completion && completion.timedOut === true)
+      );
+      const activeStatus =
+        statusShort === 'RUNNING' || statusShort === 'PENDING' || statusShort === 'WAITING';
+      const cancelledStatus =
+        statusShort === 'CANCELED' ||
+        statusShort === 'CANCELLED' ||
+        statusShort.includes('CANCEL');
+      let state = 'done';
+      if (activeStatus) {
+        state = 'running';
+      } else if (userRejected || cancelledStatus) {
+        state = 'cancelled';
+      } else if (
+        backgrounded &&
+        !/command exited with code/i.test(originalOutputText) &&
+        !completion
+      ) {
+        state = 'running';
+      } else if (
+        timedOut ||
+        statusShort === 'ERROR' ||
+        statusUpper.includes('ERROR') ||
+        (exitCode != null && exitCode !== 0)
+      ) {
+        state = 'error';
+      } else {
+        state = 'done';
+      }
+
+      const promptLine =
+        stripAnsi(detected.promptText || '')
+          .split('\n')
+          .map((line) => line.replace(/\s+/g, ' ').trim())
+          .find((line) => line.length > 0)
+          ?.replace(/^[#>*\-•\s`]+/, '')
+          .replace(/`/g, '')
+          .trim() || '';
+      const fallbackRole = `${detected.cliLabel}${detected.model ? ' · ' + detected.model : ''}`;
+      const role = String(toolSummary || promptLine || fallbackRole).slice(0, 72).trim();
+
+      const createdAtMs = getStepCreatedAtMs(step) || now;
+      const stepCompletedAtMs = firstTimestampMs([
+        step.metadata?.completedAt,
+        step.metadata?.completed_at,
+        step.metadata?.updateTime,
+        step.completedAt,
+        step.completed_at,
+        runCommandVal.completedAt,
+        genericVal.completedAt,
+      ]);
+      let updatedAtMs = completion && completion.completedAtMs
+        ? completion.completedAtMs
+        : (stepCompletedAtMs || createdAtMs);
+      if (
+        state === 'running' &&
+        !stepCompletedAtMs &&
+        (!completion || !completion.completedAtMs)
+      ) {
+        updatedAtMs = Math.max(now, createdAtMs);
+      }
+
+      const progress = {
+        activity: {
+          kind: 'running_command',
+          detail: toolSummary || role,
+          toolName: 'run_command',
+          status:
+            statusRaw ||
+            (state === 'running' ? 'CORTEX_STEP_STATUS_RUNNING' : 'CORTEX_STEP_STATUS_DONE'),
+          waiting: statusShort === 'WAITING',
+          startedAt: createdAtMs,
+        },
+        focusText: '',
+        checklist: null,
+      };
+
+      entries.push({
+        id: `cli:${parentConversationId}:${absIdx}`,
+        kind: 'cli-agent',
+        cliTool: detected.cliTool,
+        cliLabel: detected.cliLabel,
+        model: detected.model,
+        workdir: String(detected.workdir || runCommandVal.cwd || genericVal.args?.Cwd || '').trim(),
+        exitCode,
+        taskId,
+        stepIndex: absIdx,
+        role,
+        title: role,
+        typeName: detected.cliLabel,
+        parentConversationId,
+        parentTitle,
+        rootConversationId: parentConversationId,
+        isCurrentConversation,
+        state,
+        stepCount: 1,
+        liveStepCount: 1,
+        createdAtMs,
+        updatedAtMs,
+        progress,
+        _taskLogPath: logPath,
+        _commandLine: commandLine,
+        _promptText: detected.promptText || '',
+        _outputText: outputText,
+      });
+    }
+    return entries;
+  }
+
+  function isCliBackgroundPlaceholderText(text) {
+    return /running\s+as\s+a\s+background\s+task/i.test(String(text || ''));
+  }
+
+  function cleanCliAgentOutputBody(text) {
+    const lines = stripAnsi(text).split('\n');
+    const kept = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (/^Duration\s*:/i.test(trimmed)) continue;
+      if (/^Command exited with code\b/i.test(trimmed)) continue;
+      const commandOutput = /^Command output\s*:\s*(.*)$/i.exec(trimmed);
+      if (commandOutput) {
+        if (commandOutput[1]) kept.push(commandOutput[1]);
+        continue;
+      }
+      if (/Tool is running as a background task/i.test(trimmed)) continue;
+      if (/(?:started|running)\s+in\s+the\s+background/i.test(trimmed)) continue;
+      if (/^Task id\s*[:=]?\s*["']?[^\s"']*\/task-\d+/i.test(trimmed)) continue;
+      if (/^Output is (?:being )?(?:written|saved)/i.test(trimmed)) continue;
+      if (/^You (?:will be|can) notified/i.test(trimmed)) continue;
+      if (/^Task logs are available at\s*:/i.test(trimmed)) continue;
+      if (/^Log output\s*:\s*$/i.test(trimmed)) continue;
+      if (/^Log\s*:\s*file:\/\//i.test(trimmed)) continue;
+      kept.push(line);
+    }
+    return kept.join('\n').replace(/^\n+|\n+$/g, '').trim();
+  }
+
+  function buildCliAgentTimeline(entry, { liveLogText = '' } = {}) {
+    const item = entry && typeof entry === 'object' ? entry : {};
+    const cliLabel = String(item.cliLabel || item.cliTool || '').trim();
+    const model = String(item.model || '').trim();
+    const workdir = String(item.workdir || '').trim();
+    const state = String(item.state || '').trim();
+    const rawStepIndex = Number(item.stepIndex);
+    const stepIndex = Number.isFinite(rawStepIndex) ? rawStepIndex : 0;
+    const taskPrompt = String(item._promptText || item._commandLine || '');
+    const rawOutput = typeof item._outputText === 'string' ? item._outputText : '';
+    const live = typeof liveLogText === 'string' ? liveLogText : '';
+    const outputIsEmptyOrPlaceholder =
+      !rawOutput.trim() || isCliBackgroundPlaceholderText(rawOutput);
+    const chosenOutput =
+      live.trim() && (state === 'running' || outputIsEmptyOrPlaceholder) ? live : rawOutput;
+    const cleanOutput = stripAnsi(chosenOutput).trim();
+    const outputBody = cleanCliAgentOutputBody(chosenOutput);
+    const status =
+      state === 'running' ? 'running' : (state === 'error' || state === 'cancelled' ? 'error' : 'done');
+    const title = cliLabel ? `${cliLabel}${model ? ' · ' + model : ''}` : (model || 'CLI');
+    const argsLines = [];
+    if (cliLabel) argsLines.push(`CLI: ${cliLabel}`);
+    if (model) argsLines.push(`Model: ${model}`);
+    if (workdir) argsLines.push(`CWD: ${workdir}`);
+    if (item.exitCode != null && item.exitCode !== '') argsLines.push(`Exit code: ${item.exitCode}`);
+    const argsText = argsLines.join('\n');
+    const detail = workdir ? extractShortBaseName(workdir) : '';
+    const outputText =
+      cleanOutput.length > CLI_AGENT_MAX_OUTPUT_CHARS
+        ? cleanOutput.slice(0, CLI_AGENT_MAX_OUTPUT_CHARS)
+        : cleanOutput;
+    const createdAtMs = Number(item.createdAtMs) || 0;
+    const updatedAtMs = Number(item.updatedAtMs) || createdAtMs;
+    const items = [];
+    if (taskPrompt) {
+      items.push({
+        kind: 'task',
+        id: `step-${stepIndex}-task`,
+        stepIndex,
+        text: taskPrompt,
+        createdAtMs,
+      });
+    }
+    items.push({
+      kind: 'tool',
+      id: `step-${stepIndex}-tool`,
+      stepIndex,
+      toolName: 'run_command',
+      activityKind: 'running_command',
+      title,
+      detail: detail ? title + ' · ' + detail : title,
+      status,
+      argsText,
+      argsPreview: argsText,
+      outputText,
+      outputPreview: outputText,
+      createdAtMs,
+    });
+    if (outputBody) {
+      items.push({
+        kind: 'response',
+        id: `step-${stepIndex}-response`,
+        stepIndex,
+        text: outputBody,
+        active: state === 'running',
+        createdAtMs: updatedAtMs,
+      });
+    }
+    const progress = item.progress && typeof item.progress === 'object'
+      ? item.progress
+      : {
+          activity: {
+            kind: 'running_command',
+            detail: item.role ? String(item.role) : title,
+            toolName: 'run_command',
+            status: state === 'running' ? 'CORTEX_STEP_STATUS_RUNNING' : 'CORTEX_STEP_STATUS_DONE',
+            waiting: false,
+            startedAt: createdAtMs,
+          },
+          focusText: '',
+          checklist: null,
+        };
+    return {
+      taskPrompt,
+      items,
+      progress,
+      totalSteps: 1,
+    };
+  }
+
   function isActiveState(state) {
     return state === 'running' || state === 'cancelling';
   }
@@ -2173,5 +3292,10 @@
     reconcileSubagentCards,
     formatElapsedCompact,
     getSubagentCardsCopy,
+    stripAnsi,
+    parseCliAgentId,
+    detectCliAgentCommand,
+    extractCliAgentsFromSteps,
+    buildCliAgentTimeline,
   };
 });

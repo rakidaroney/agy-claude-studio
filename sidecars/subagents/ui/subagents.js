@@ -174,6 +174,28 @@
     return Math.max(0, end - start);
   }
 
+  function stateLabelFor(item, copy) {
+    if (!item) return '';
+    const states = (copy && copy.states) || {};
+    let label = states[item.state] || (item.state === 'cancelled' ? states.stopped : '') || '';
+    if (item.kind === 'cli-agent' && item.state === 'error' && item.exitCode != null) {
+      const prefix = state.lang === 'en' ? 'Exit ' : state.lang === 'ja' ? '終了 ' : '退出码 ';
+      label += ' (' + prefix + item.exitCode + ')';
+    }
+    return label;
+  }
+
+  function kindLabelFor(item, copy) {
+    if (item && item.kind === 'cli-agent') return item.cliLabel || item.typeName || 'CLI';
+    if (item && item.kind === 'swarm') return copy.swarmLabel;
+    return copy.subagentLabel;
+  }
+
+  function metaPrimaryFor(item) {
+    if (item && item.kind === 'cli-agent') return item.model || item.cliLabel || 'CLI';
+    return formatSteps(stepCountOf(item));
+  }
+
   function findItem(id) {
     for (let i = 0; i < state.items.length; i += 1) {
       if (state.items[i] && state.items[i].id === id) return state.items[i];
@@ -439,7 +461,11 @@
     const title = el('span', 'sa-card-title', item.title || '');
     title.title = item.title || '';
     top.appendChild(title);
-    top.appendChild(el('span', 'sa-card-kind', item.kind === 'swarm' ? copy.swarmLabel : copy.subagentLabel));
+    top.appendChild(el(
+      'span',
+      'sa-card-kind' + (item.kind === 'cli-agent' ? ' is-cli' : ''),
+      kindLabelFor(item, copy)
+    ));
     card.appendChild(top);
 
     const parentRow = el('div', 'sa-parent');
@@ -495,10 +521,10 @@
     card.appendChild(progressWrap);
 
     const meta = el('div', 'sa-card-meta');
-    meta.appendChild(el('span', 'sa-steps', formatSteps(stepCountOf(item))));
+    meta.appendChild(el('span', 'sa-steps', metaPrimaryFor(item)));
     const elapsed = el('span', 'sa-elapsed', formatElapsed(elapsedMsFor(item, now)));
     meta.appendChild(elapsed);
-    meta.appendChild(el('span', 'sa-state', copy.states[item.state] || ''));
+    meta.appendChild(el('span', 'sa-state', stateLabelFor(item, copy)));
     card.appendChild(meta);
 
     state.elapsedRefs.set(item.id, { el: elapsed });
@@ -533,7 +559,9 @@
       fill.className = 'sa-bar-fill is-indeterminate';
       fill.style.width = '';
     } else {
-      const cls = stateName === 'stopped' ? 'is-stopped' : stateName === 'error' ? 'is-error' : 'is-done';
+      const cls = stateName === 'stopped' || stateName === 'cancelled'
+        ? 'is-stopped'
+        : stateName === 'error' ? 'is-error' : 'is-done';
       bar.className = 'sa-bar';
       fill.className = 'sa-bar-fill ' + cls;
       fill.style.width = '100%';
@@ -563,8 +591,11 @@
     const title = el('span', 'sa-detail-title', item.title || '');
     title.title = item.title || '';
     row1.appendChild(title);
-    const pill = el('span', 'sa-detail-state', copy.states[item.state] || '');
-    pill.dataset.state = item.state || 'done';
+    if (item.kind === 'cli-agent') {
+      row1.appendChild(el('span', 'sa-card-kind is-cli', kindLabelFor(item, copy)));
+    }
+    const pill = el('span', 'sa-detail-state', stateLabelFor(item, copy));
+    pill.dataset.state = item.state === 'cancelled' ? 'stopped' : (item.state || 'done');
     row1.appendChild(pill);
     const refresh = el('button', 'sa-detail-refresh', '\u21BB');
     refresh.type = 'button';
@@ -593,7 +624,7 @@
       });
     }
     row2.appendChild(parentBtn);
-    row2.appendChild(el('span', 'sa-detail-steps', formatSteps(stepCountOf(item))));
+    row2.appendChild(el('span', 'sa-detail-steps', metaPrimaryFor(item)));
     const elapsed = el('span', 'sa-detail-elapsed', formatElapsed(elapsedMsFor(item, now)));
     row2.appendChild(elapsed);
     state.detailElapsedRef = { el: elapsed };

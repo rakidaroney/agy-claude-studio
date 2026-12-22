@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import {
@@ -13,6 +15,7 @@ import {
   getSubagentsListApi,
   getSubagentTimelineApi,
   focusParentConversationInHost,
+  readSafeTaskLogTail,
 } from '../sidecars/subagents/main.mjs';
 
 const require = createRequire(import.meta.url);
@@ -195,11 +198,17 @@ test('getSubagentsListApi scans subagents across conversations, filters side que
   assert.ok(!res.items.some((item) => item.id === 'sq-1'), 'side questions are filtered out');
   assert.ok(!res.items.some((item) => item.id === 'helper-1'), 'internal smart-rename helpers are filtered out');
 
-  const callById = new Map(stepCalls.map((call) => [call.cascadeId, call]));
+  const callById = new Map(
+    stepCalls
+      .filter((call) => ['s-bg-new', 's-cur-new', 's-cur-old'].includes(call.cascadeId))
+      .map((call) => [call.cascadeId, call])
+  );
   assert.deepEqual([...callById.keys()].sort(), ['s-bg-new', 's-cur-new', 's-cur-old']);
   assert.equal(callById.get('s-cur-new').stepOffset, 0);
   assert.equal(callById.get('s-cur-old').stepOffset, 4);
   assert.equal(callById.get('s-bg-new').stepOffset, 0);
+  assert.ok(stepCalls.some((call) => call.cascadeId === 'p1' && call.stepOffset === 0));
+  assert.ok(stepCalls.some((call) => call.cascadeId === 'p2' && call.stepOffset === 0));
 
   const limited = await getSubagentsListApi({
     env,
@@ -392,6 +401,285 @@ test('getSubagentTimelineApi safely pages uncovered steps and caps continuation 
   const capped = await getSubagentTimelineApi({ env, fetchFn: cappedFetch, cascadeId: 'sub-huge' });
   assert.equal(capped.ok, true);
   assert.deepEqual(cappedOffsets, [0, 1, 2, 3, 4]);
+});
+
+test('getSubagentsListApi merges native subagents and CLI agent tasks from active/recent parents, strips internal fields, and counts running CLI tasks', async () => {
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9931', ANTIGRAVITY_CSRF_TOKEN: 'cli-list-tok' };
+  const stepCalls = [];
+  const fetchFn = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    if (url.includes('GetAllCascadeTrajectories')) {
+      return jsonResponse({
+        trajectorySummaries: {
+          'p-active': {
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            stepCount: 70,
+            createdTime: '2026-12-01T00:00:00Z',
+            lastModifiedTime: '2026-12-02T00:00:00Z',
+            annotations: { title: '主会话 Alpha' },
+          },
+          'p-recent': {
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            stepCount: 3,
+            createdTime: '2026-12-22T00:00:00Z',
+            lastModifiedTime: '2026-12-22T05:00:00Z',
+            annotations: { title: '最近会话' },
+          },
+          'p-old-1': { status: 1, stepCount: 1, lastModifiedTime: '2026-12-01T00:00:00Z' },
+          'p-old-2': { status: 1, stepCount: 1, lastModifiedTime: '2026-11-01T00:00:00Z' },
+          'p-old-3': { status: 1, stepCount: 1, lastModifiedTime: '2026-10-01T00:00:00Z' },
+          'p-old-4': { status: 1, stepCount: 1, lastModifiedTime: '2026-09-01T00:00:00Z' },
+          's-native': {
+            status: 2,
+            stepCount: 2,
+            createdTime: '2026-12-22T05:00:00Z',
+            trajectoryMetadata: {
+              parentConversationId: 'p-active',
+              subagentSpec: { typeName: 'browser', role: '原生子代理' },
+            },
+          },
+        },
+      });
+    }
+    if (url.includes('ListConversations')) {
+      return jsonResponse({ conversations: [] });
+    }
+    if (url.includes('GetCascadeTrajectorySteps')) {
+      stepCalls.push(body);
+      if (body.cascadeId === 'p-active') {
+        return jsonResponse({
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_THINKING', status: 'CORTEX_STEP_STATUS_DONE', thinking: 'plan' },
+            { type: 'CORTEX_STEP_TYPE_THINKING', status: 'CORTEX_STEP_STATUS_DONE', thinking: 'more' },
+            {
+              type: 'CORTEX_STEP_TYPE_GENERIC',
+              status: 'CORTEX_STEP_STATUS_RUNNING',
+              metadata: {
+                createdAt: '2026-12-22T02:00:00Z',
+                toolCall: { name: 'run_command', argumentsJson: JSON.stringify({}) },
+              },
+              generic: {
+                args: {
+                  CommandLine: 'qodercli -p "# 重构 登录模块流程" --model sonnet',
+                  Cwd: '/repo/app',
+                  toolSummary: '重构登录模块',
+                },
+                output: '',
+              },
+            },
+          ],
+        });
+      }
+      if (body.cascadeId === 'p-recent') {
+        return jsonResponse({
+          steps: [
+            {
+              type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: { createdAt: '2026-12-22T01:00:00Z' },
+              runCommand: {
+                commandLine: 'qodercli -p "Run tests" --model sonnet',
+                combinedOutput: 'Command exited with code 0\n\nCommand output:\nAll good',
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({ steps: [] });
+    }
+    return jsonResponse({});
+  };
+
+  const res = await getSubagentsListApi({
+    env,
+    fetchFn,
+    activeConversationId: 'p-active',
+    readConfigFn: () => ({ language: 'zh-CN' }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.available, true);
+  assert.equal(res.totalCount, 3);
+  assert.equal(res.runningCount, 2);
+
+  const native = res.items.find((item) => item.id === 's-native');
+  assert.ok(native);
+  assert.equal(native.kind, 'subagent');
+
+  const activeCli = res.items.find((item) => item.id === 'cli:p-active:12');
+  assert.ok(activeCli, 'active parent tail steps are scanned with stepOffset');
+  assert.equal(activeCli.kind, 'cli-agent');
+  assert.equal(activeCli.cliTool, 'qodercli');
+  assert.equal(activeCli.cliLabel, 'Qoder CLI');
+  assert.equal(activeCli.model, 'sonnet');
+  assert.equal(activeCli.workdir, '/repo/app');
+  assert.equal(activeCli.role, '重构登录模块');
+  assert.equal(activeCli.parentConversationId, 'p-active');
+  assert.equal(activeCli.parentTitle, '主会话 Alpha');
+  assert.equal(activeCli.isCurrentConversation, true);
+  assert.equal(activeCli.stepIndex, 12);
+  assert.equal(activeCli.state, 'running');
+
+  const recentCli = res.items.find((item) => item.id === 'cli:p-recent:0');
+  assert.ok(recentCli);
+  assert.equal(recentCli.state, 'done');
+  assert.equal(recentCli.exitCode, 0);
+  assert.equal(recentCli.parentTitle, '最近会话');
+  assert.equal(recentCli.isCurrentConversation, false);
+
+  for (const item of res.items) {
+    assert.ok(!Object.keys(item).some((key) => key.startsWith('_')), `internal fields leaked on ${item.id}`);
+  }
+
+  const offsetsByCascade = new Map(stepCalls.map((call) => [call.cascadeId, call.stepOffset]));
+  assert.equal(offsetsByCascade.get('p-active'), 10);
+  assert.equal(offsetsByCascade.get('p-recent'), 0);
+  assert.ok(offsetsByCascade.has('p-old-1'));
+  assert.ok(offsetsByCascade.has('p-old-2'));
+  assert.ok(offsetsByCascade.has('p-old-3'));
+  assert.ok(!offsetsByCascade.has('p-old-4'), 'oldest parent is outside the 5 parent scan cap');
+});
+
+test('getSubagentTimelineApi resolves cli:<convId>:<stepIdx> and merges live task log tail output', async () => {
+  const homeDir = mkdtempSync(path.join(os.tmpdir(), 'agy-cli-log-'));
+  try {
+    const taskDir = path.join(homeDir, '.gemini', 'antigravity', 'brain', 'conv-cli', '.system_generated', 'tasks');
+    mkdirSync(taskDir, { recursive: true });
+    const logFile = path.join(taskDir, 'task-7.log');
+    writeFileSync(
+      logFile,
+      'Duration: 12s\nCommand exited with code 0\n\nCommand output:\nLive log tail result\n'
+    );
+    const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9932', ANTIGRAVITY_CSRF_TOKEN: 'cli-timeline-tok' };
+    const stepCalls = [];
+    const fetchFn = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      if (url.includes('GetAllCascadeTrajectories')) {
+        return jsonResponse({
+          trajectorySummaries: {
+            'conv-cli': { annotations: { title: '父会话 CLI' }, stepCount: 3 },
+            'conv-missing': { annotations: { title: '空会话' }, stepCount: 1 },
+          },
+        });
+      }
+      if (url.includes('GetCascadeTrajectorySteps')) {
+        if (body.cascadeId !== 'conv-cli') {
+          stepCalls.push(body);
+          return jsonResponse({ steps: [] });
+        }
+        stepCalls.push(body);
+        assert.equal(body.stepOffset, 1);
+        return jsonResponse({
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_THINKING', status: 'CORTEX_STEP_STATUS_DONE', thinking: 'prep' },
+            {
+              type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: { createdAt: '2026-12-22T02:00:00Z' },
+              runCommand: {
+                commandLine: 'qodercli -p "Long task" --model sonnet -w /repo/app',
+                combinedOutput: [
+                  'Tool is running as a background task.',
+                  'Task id is "conv-cli/task-7".',
+                  `Output will be saved to file://${logFile}`,
+                ].join('\n'),
+              },
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    };
+
+    const res = await getSubagentTimelineApi({
+      env,
+      fetchFn,
+      cascadeId: 'cli:conv-cli:2',
+      activeConversationId: 'conv-cli',
+      homeDir,
+      readConfigFn: () => ({ language: 'zh-CN', palette: 'claude' }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.available, true);
+    assert.equal(res.palette, 'claude');
+    assert.equal(res.item.id, 'cli:conv-cli:2');
+    assert.equal(res.item.kind, 'cli-agent');
+    assert.equal(res.item.cliTool, 'qodercli');
+    assert.equal(res.item.parentConversationId, 'conv-cli');
+    assert.equal(res.item.parentTitle, '父会话 CLI');
+    assert.equal(res.item.isCurrentConversation, true);
+    assert.equal(res.item.state, 'running');
+    assert.equal(res.item.workdir, '/repo/app');
+    assert.ok(!Object.keys(res.item).some((key) => key.startsWith('_')));
+    assert.deepEqual(res.item.progress, res.progress);
+    assert.deepEqual(res.timeline.progress, res.progress);
+    assert.ok(
+      res.timeline.items.some((item) => item.kind === 'response' && item.text.includes('Live log tail result'))
+    );
+    assert.deepEqual(stepCalls[0], { cascadeId: 'conv-cli', stepOffset: 1 });
+
+    const missing = await getSubagentTimelineApi({
+      env,
+      fetchFn,
+      cascadeId: 'cli:conv-missing:5',
+      activeConversationId: 'conv-missing',
+      homeDir,
+    });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.available, false);
+    assert.equal(missing.error, 'cli_agent_not_found');
+    assert.ok(missing.checkedAt);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('readSafeTaskLogTail rejects traversal, outside-brain, and non-task-log paths while reading only the tail', async () => {
+  const homeDir = mkdtempSync(path.join(os.tmpdir(), 'agy-safe-log-'));
+  try {
+    const brainRoot = path.join(homeDir, '.gemini', 'antigravity', 'brain');
+    const taskDir = path.join(brainRoot, 'conv-abc', '.system_generated', 'tasks');
+    mkdirSync(taskDir, { recursive: true });
+    const logFile = path.join(taskDir, 'task-12.log');
+    const content = '0123456789TAIL';
+    writeFileSync(logFile, content);
+
+    assert.equal(await readSafeTaskLogTail(logFile, { homeDir }), content);
+    assert.equal(await readSafeTaskLogTail(`file://${logFile}`, { homeDir, maxBytes: 6 }), content.slice(-6));
+    assert.equal(await readSafeTaskLogTail(`file://${logFile}`, { homeDir }), content);
+
+    assert.equal(await readSafeTaskLogTail('', { homeDir }), '');
+    assert.equal(await readSafeTaskLogTail('   ', { homeDir }), '');
+    assert.equal(await readSafeTaskLogTail(`${taskDir}/../../../outside.log`, { homeDir }), '');
+
+    const outside = path.join(homeDir, 'outside.log');
+    writeFileSync(outside, 'outside');
+    assert.equal(await readSafeTaskLogTail(outside, { homeDir }), '');
+
+    const otherBrainFile = path.join(brainRoot, 'conv-abc', 'notes.log');
+    writeFileSync(otherBrainFile, 'other');
+    assert.equal(await readSafeTaskLogTail(otherBrainFile, { homeDir }), '');
+
+    const badConvDir = path.join(brainRoot, 'conv.bad', '.system_generated', 'tasks');
+    mkdirSync(badConvDir, { recursive: true });
+    const badConvFile = path.join(badConvDir, 'task-1.log');
+    writeFileSync(badConvFile, 'bad');
+    assert.equal(await readSafeTaskLogTail(badConvFile, { homeDir }), '');
+
+    const badTaskFile = path.join(taskDir, 'task-x.log');
+    writeFileSync(badTaskFile, 'bad');
+    assert.equal(await readSafeTaskLogTail(badTaskFile, { homeDir }), '');
+
+    const missingLog = path.join(taskDir, 'task-999.log');
+    assert.equal(await readSafeTaskLogTail(missingLog, { homeDir }), '');
+
+    const dirAsLog = path.join(taskDir, 'task-77.log');
+    mkdirSync(dirAsLog);
+    assert.equal(await readSafeTaskLogTail(dirAsLog, { homeDir }), '');
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
 });
 
 test('subagents html bundle inlines core and safely renders whitelisted palettes', () => {
@@ -863,6 +1151,8 @@ function timelineFor(cascadeId) {
 
 function runSubagentsUi(options) {
   const opts = options || {};
+  const listFixture = opts.listFixture || LIST_FIXTURE;
+  const timelineFactory = opts.timelineFactory || timelineFor;
   const dom = createMockDom();
   if (opts.wide) {
     dom.window.matchMedia = () => ({ matches: true, addEventListener() {}, addListener() {} });
@@ -873,8 +1163,8 @@ function runSubagentsUi(options) {
     const body = opts && opts.body ? JSON.parse(opts.body) : {};
     calls.push({ url, body });
     let payload;
-    if (url === '/api/subagents/list') payload = LIST_FIXTURE;
-    else if (url === '/api/subagents/timeline') payload = timelineFor(body.cascadeId);
+    if (url === '/api/subagents/list') payload = listFixture;
+    else if (url === '/api/subagents/timeline') payload = timelineFactory(body.cascadeId);
     else payload = { ok: true, status: 'focused' };
     return { ok: true, status: 200, json: async () => payload };
   };
@@ -1096,4 +1386,120 @@ test('subagents UI auto-selects the first running subagent on wide layouts', asy
   assert.deepEqual(selectedCardIds(doc), ['s-cur-run']);
   assert.equal(firstByClass(doc.getElementById('sa-detail-head'), 'sa-detail-title').textContent, '当前运行任务');
   assert.ok(doc.getElementById('sa-stream').children.length > 0);
+});
+
+test('subagents UI renders cli-agent cards with native badges, model meta, task prompt and tool IO', async () => {
+  assert.ok(!/\binnerHTML\b/.test(SUBAGENTS_UI_SCRIPT), 'subagents.js must not use innerHTML');
+
+  const cliItem = {
+    id: 'cli:p1:4',
+    title: 'Fix login flow',
+    kind: 'cli-agent',
+    cliTool: 'qodercli',
+    cliLabel: 'Qoder CLI',
+    model: 'DeepSeek-Flash',
+    workdir: '/repo/app',
+    exitCode: null,
+    state: 'running',
+    isCurrentConversation: true,
+    parentConversationId: 'p1',
+    parentTitle: '主会话 Alpha',
+    createdAtMs: Date.now() - 5000,
+    updatedAtMs: Date.now(),
+    stepCount: 1,
+    liveStepCount: 1,
+    progress: { activity: { kind: 'running_command', detail: 'Fix login flow' }, focusText: '', checklist: null },
+  };
+  const cliTimeline = {
+    ok: true,
+    available: true,
+    language: 'zh-CN',
+    item: cliItem,
+    timeline: {
+      totalSteps: 1,
+      taskPrompt: 'Fix login flow\nSecond line',
+      items: [
+        { kind: 'task', id: 'step-4-task', stepIndex: 4, text: 'Fix login flow\nSecond line' },
+        {
+          kind: 'tool',
+          id: 'step-4-tool',
+          stepIndex: 4,
+          toolName: 'run_command',
+          activityKind: 'running_command',
+          title: 'Qoder CLI · DeepSeek-Flash',
+          detail: 'Qoder CLI · DeepSeek-Flash · app',
+          status: 'running',
+          argsText: 'CLI: Qoder CLI\nModel: DeepSeek-Flash',
+          argsPreview: 'CLI: Qoder CLI\nModel: DeepSeek-Flash',
+          outputText: 'partial output',
+          outputPreview: 'partial output',
+        },
+        {
+          kind: 'response',
+          id: 'step-4-response',
+          stepIndex: 4,
+          text: 'All tests passed.\n\n**Done** cleanly.',
+          active: true,
+        },
+      ],
+    },
+    progress: cliItem.progress,
+  };
+  const cliList = {
+    ok: true,
+    available: true,
+    language: 'zh-CN',
+    activeConversationId: 'p1',
+    runningCount: 1,
+    totalCount: 1,
+    items: [cliItem],
+  };
+
+  const { dom } = runSubagentsUi({
+    listFixture: cliList,
+    timelineFactory: () => cliTimeline,
+  });
+  await flushAsync();
+  const doc = dom.doc;
+
+  const card = cardById(doc, 'cli:p1:4');
+  assert.ok(card, 'cli-agent card rendered');
+  const kindBadge = firstByClass(card, 'sa-card-kind');
+  assert.ok(kindBadge.classList.contains('is-cli'));
+  assert.equal(kindBadge.textContent, 'Qoder CLI');
+  assert.equal(firstByClass(card, 'sa-steps').textContent, 'DeepSeek-Flash');
+  assert.ok(!card.textContent.includes('第 1 步'), 'model replaces step count meta');
+  assert.equal(firstByClass(card, 'sa-state').textContent, '运行中');
+
+  card.click();
+  await flushAsync();
+
+  const detailHead = doc.getElementById('sa-detail-head');
+  const detailBadge = firstByClass(detailHead, 'sa-card-kind');
+  assert.ok(detailBadge.classList.contains('is-cli'));
+  assert.equal(detailBadge.textContent, 'Qoder CLI');
+  assert.equal(firstByClass(detailHead, 'sa-detail-title').textContent, 'Fix login flow');
+  assert.equal(firstByClass(detailHead, 'sa-detail-steps').textContent, 'DeepSeek-Flash');
+
+  const stream = doc.getElementById('sa-stream');
+  const task = firstByClass(stream, 'sa-task');
+  assert.ok(task);
+  assert.ok(!task.classList.contains('is-expanded'));
+  firstByClass(stream, 'sa-task-head').click();
+  assert.equal(firstByClass(stream, 'sa-task-body').textContent, 'Fix login flow\nSecond line');
+
+  assert.equal(firstByClass(stream, 'sa-step-io'), null);
+  assert.equal(firstByClass(stream, 'sa-step-detail').textContent, 'Qoder CLI · DeepSeek-Flash · app');
+  firstByClass(stream, 'sa-step-head').click();
+  const io = firstByClass(stream, 'sa-step-io');
+  assert.ok(io);
+  const pres = nodesByClass(io, 'sa-pre');
+  assert.equal(pres.length, 2);
+  assert.ok(pres[0].textContent.includes('Model: DeepSeek-Flash'));
+  assert.ok(pres[1].textContent.includes('partial output'));
+
+  const response = firstByClass(stream, 'sa-response');
+  assert.ok(firstByClass(response, 'sa-md-strong'));
+  assert.equal(firstByClass(response, 'sa-md-strong').textContent, 'Done');
+  assert.ok(response.textContent.includes('All tests passed.'));
 });

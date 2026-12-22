@@ -31,6 +31,10 @@
   let lastActivity = { runningCount: 0, totalCount: 0 };
   let lastActivitySig = '';
   let lastConversationId = '';
+  let seenCliConversations = new Set();
+  let cliRunningCount = 0;
+  let cliTotalCount = 0;
+  let cliSigPart = '';
   let messageAttached = false;
   const iframeBridge = {
     iframe: null,
@@ -589,14 +593,14 @@
 
     const runningCount = countActiveCards(visible);
     lastReconcile = { count: visible.length, runningCount, totalCount: cards.size };
-    lastActivity = { runningCount, totalCount: cards.size };
+    lastActivity = { runningCount: runningCount + cliRunningCount, totalCount: cards.size + cliTotalCount };
     const parts = [];
     for (const [id, card] of cards) {
       if (!card) continue;
       parts.push(id + ':' + (card.state || '') + ':' + (Number(card.stepCount) || 0));
     }
     parts.sort();
-    lastActivitySig = runningCount + '|' + cards.size + '|' + parts.join(',');
+    lastActivitySig = lastActivity.runningCount + '|' + lastActivity.totalCount + '|' + parts.join(',') + '|' + cliSigPart;
 
     if (newlyActiveIds.length > 0) {
       pendingFocusSubagentId = newlyActiveIds[newlyActiveIds.length - 1];
@@ -606,6 +610,84 @@
         }
       } catch {}
     }
+  }
+
+  function onActiveTrajectoryPayload(cascadeId, payload) {
+    if (runtime.destroyed || (runtime.cfg && runtime.cfg.subagentCards === false)) return;
+    const cid = normalizeId(cascadeId);
+    if (!cid || !payload || typeof payload !== 'object') return;
+    const core = getCore();
+    if (!core || typeof core.extractCliAgentsFromSteps !== 'function') return;
+    let steps = null;
+    let baseOffset = 0;
+    if (payload.trajectory && Array.isArray(payload.trajectory.steps)) {
+      steps = payload.trajectory.steps;
+      baseOffset = 0;
+    } else if (Array.isArray(payload.steps)) {
+      steps = payload.steps;
+      baseOffset = Number(payload.stepOffset) || 0;
+    } else if (payload.trajectorySlice && Array.isArray(payload.trajectorySlice.stepsInSlice)) {
+      steps = payload.trajectorySlice.stepsInSlice;
+      baseOffset = Number(payload.trajectorySlice.startStepIndex) || 0;
+    }
+    if (!steps) return;
+    const tailStart = Math.max(0, steps.length - 30);
+    const tailOffset = baseOffset + tailStart;
+    const tailSteps = steps.slice(tailStart);
+    let entries = [];
+    try {
+      entries = core.extractCliAgentsFromSteps(tailSteps, {
+        stepOffset: tailOffset,
+        parentConversationId: cid,
+        isCurrentConversation: true,
+        now: Date.now(),
+      }) || [];
+    } catch {
+      entries = [];
+    }
+
+    const newlyActiveIds = [];
+    if (!seenCliConversations.has(cid)) {
+      seenCliConversations.add(cid);
+      for (const entry of entries) {
+        if (entry && entry.id) autoOpenedIds.add(entry.id);
+      }
+    } else {
+      for (const entry of entries) {
+        if (!entry || !entry.id) continue;
+        if (!autoOpenedIds.has(entry.id)) {
+          autoOpenedIds.add(entry.id);
+          if (isActiveCardState(entry.state)) newlyActiveIds.push(entry.id);
+        }
+      }
+    }
+
+    cliRunningCount = countActiveCards(entries);
+    cliTotalCount = entries.length;
+    const parts = [];
+    for (const entry of entries) {
+      if (!entry) continue;
+      parts.push(entry.id + ':' + (entry.state || '') + ':' + (Number(entry.stepIndex) || 0));
+    }
+    parts.sort();
+    cliSigPart = 'cli:' + cliRunningCount + '|' + cliTotalCount + '|' + parts.join(',');
+    const nativeRunning = Number(lastReconcile.runningCount) || 0;
+    const nativeTotal = Number(lastReconcile.totalCount) || 0;
+    lastActivity = {
+      runningCount: nativeRunning + cliRunningCount,
+      totalCount: nativeTotal + cliTotalCount,
+    };
+    lastActivitySig = lastActivity.runningCount + '|' + lastActivity.totalCount + '|' + cliSigPart;
+
+    if (newlyActiveIds.length > 0) {
+      pendingFocusSubagentId = newlyActiveIds[newlyActiveIds.length - 1];
+      try {
+        if (typeof runtime.openSubagentsPane === 'function') {
+          runtime.openSubagentsPane({ forceSwitch: true });
+        }
+      } catch {}
+    }
+    syncSubagentsBridge();
   }
 
   function syncSubagentCards() {
@@ -652,6 +734,10 @@
     lastActivity = { runningCount: 0, totalCount: 0 };
     lastActivitySig = '';
     lastConversationId = '';
+    seenCliConversations = new Set();
+    cliRunningCount = 0;
+    cliTotalCount = 0;
+    cliSigPart = '';
   }
 
   function getSubagentCardsState() {
@@ -671,6 +757,7 @@
 
   return {
     syncSubagentCards,
+    onActiveTrajectoryPayload,
     positionSubagentDock,
     teardownSubagentCards,
     focusConversation,

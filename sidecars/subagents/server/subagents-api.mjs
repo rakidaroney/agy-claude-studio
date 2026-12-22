@@ -1,4 +1,7 @@
+import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import {
   callConversationService,
   callLanguageServer,
@@ -15,9 +18,84 @@ const LIVE_PROGRESS_TTL_MS = 1500;
 const LIVE_PROGRESS_MAX_TARGETS = 6;
 const LIVE_PROGRESS_TAIL_STEPS = 16;
 const MAX_TIMELINE_EXTRA_BATCHES = 4;
+const CLI_SCAN_MAX_PARENTS = 5;
+const CLI_SCAN_TAIL_STEPS = 60;
+const CLI_SCAN_ACTIVE_TTL_MS = 1500;
+const CLI_SCAN_IDLE_TTL_MS = 5000;
+const TASK_LOG_TAIL_MAX_BYTES = 32768;
+const TASK_LOG_REL_PATH_RE = /^[a-zA-Z0-9_-]+\/\.system_generated\/tasks\/task-\d+\.log$/;
 const ACTIVE_ITEM_STATES = new Set(['running', 'cancelling']);
 
 const readLiveSubagentSteps = createHostReadCache(32);
+const readParentCliSteps = createHostReadCache(32);
+
+function stripInternalCliFields(item) {
+  const result = {};
+  if (!item || typeof item !== 'object') return result;
+  for (const [key, value] of Object.entries(item)) {
+    if (key.startsWith('_')) continue;
+    result[key] = value;
+  }
+  return result;
+}
+
+function normalizeTaskLogPath(logPath) {
+  let normalized = String(logPath == null ? '' : logPath).trim();
+  if (!normalized) return '';
+  if (/^file:\/\//i.test(normalized)) {
+    normalized = normalized.replace(/^file:\/\//i, '');
+    if (process.platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(normalized)) {
+      normalized = normalized.slice(1);
+    }
+  }
+  if (!normalized || normalized.includes('..')) return '';
+  return normalized;
+}
+
+async function readSafeTaskLogTail(
+  logPath,
+  { homeDir = os.homedir(), maxBytes = TASK_LOG_TAIL_MAX_BYTES } = {}
+) {
+  let fh = null;
+  try {
+    const normalized = normalizeTaskLogPath(logPath);
+    if (!normalized) return '';
+    const brainRoot = path.resolve(homeDir, '.gemini', 'antigravity', 'brain');
+    const resolved = path.resolve(normalized);
+    if (!resolved.startsWith(brainRoot + path.sep)) return '';
+    const rel = path.relative(brainRoot, resolved).split(path.sep).join('/');
+    if (!TASK_LOG_REL_PATH_RE.test(rel)) return '';
+    const st = await statFile(resolved);
+    if (!st.isFile()) return '';
+    const size = Number(st.size) || 0;
+    if (size <= 0) return '';
+    const rawBudget = Number(maxBytes);
+    const budget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.floor(rawBudget) : TASK_LOG_TAIL_MAX_BYTES;
+    const start = Math.max(0, size - budget);
+    const length = Math.min(budget, size - start);
+    fh = await openFile(resolved, 'r');
+    const buffer = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fh.read(buffer, 0, length, start);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+function resolveParentTitle(parentId, summary, allSummaries, activeId) {
+  if (!parentId || !summary) return '';
+  const entry = subagentCardsCore.normalizeSubagentEntry(parentId, summary, allSummaries, activeId);
+  const title = String(entry.title || '').trim();
+  return title === 'Subagent' ? '' : title;
+}
 
 function readSubagentConfig(readConfigFn) {
   let cfg = {};
@@ -154,17 +232,87 @@ async function getSubagentsListApi({
     const entry = subagentCardsCore.normalizeSubagentEntry(id, rawSummary, lookupSummaries, activeId);
     allItems.push({
       ...entry,
+      kind: entry.kind || 'subagent',
       liveStepCount: entry.stepCount,
       progress: null,
     });
   }
+
+  const cliCandidates = [];
+  for (const [id, rawSummary] of Object.entries(summaries)) {
+    if (sideQuestionIds.has(id)) continue;
+    if (subagentCardsCore.isSubagentSummary(id, rawSummary, sideQuestionIds)) continue;
+    const entry = subagentCardsCore.normalizeSubagentEntry(id, rawSummary, lookupSummaries, activeId);
+    cliCandidates.push({
+      id,
+      rawSummary,
+      isActive: Boolean(activeId && id === activeId),
+      isRunning: entry.state === 'running',
+      sortTime: Number(entry.updatedAtMs) || Number(entry.createdAtMs) || 0,
+      stepCount: entry.stepCount,
+      parentTitle: entry.title === 'Subagent' ? '' : entry.title,
+    });
+  }
+  cliCandidates.sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
+    if (b.sortTime !== a.sortTime) return b.sortTime - a.sortTime;
+    return a.id.localeCompare(b.id);
+  });
+  const cliParents = cliCandidates.slice(0, CLI_SCAN_MAX_PARENTS);
+  if (cliParents.length > 0) {
+    const now = Date.now();
+    const cliLists = await Promise.all(
+      cliParents.map(async (parent) => {
+        const stepOffset = Math.max(0, parent.stepCount - CLI_SCAN_TAIL_STEPS);
+        const req = { cascadeId: parent.id, stepOffset };
+        const policy = summaryCachePolicy(parent.rawSummary);
+        const ttlMs = parent.isActive || parent.isRunning ? CLI_SCAN_ACTIVE_TTL_MS : CLI_SCAN_IDLE_TTL_MS;
+        const steps = await readParentCliSteps(
+          { env, fetchFn },
+          ['GetCascadeTrajectorySteps', req],
+          {
+            version: policy.version,
+            ttlMs,
+            usable: (value) => Array.isArray(value) && value.length > 0,
+            fresh: isFresh,
+          },
+          async () => {
+            const res = await callLanguageServer('GetCascadeTrajectorySteps', req, {
+              env,
+              fetchFn,
+              timeoutMs: 2500,
+              fresh: isFresh,
+            }).catch(() => ({ ok: false }));
+            if (!res.ok) return [];
+            const payload = extractStepsPayload(res.data);
+            return Array.isArray(payload.steps) ? payload.steps : [];
+          }
+        ).catch(() => []);
+        if (!Array.isArray(steps) || steps.length === 0) return [];
+        return subagentCardsCore
+          .extractCliAgentsFromSteps(steps, {
+            stepOffset,
+            parentConversationId: parent.id,
+            parentTitle: parent.parentTitle,
+            isCurrentConversation: parent.isActive,
+            now,
+          })
+          .map(stripInternalCliFields);
+      })
+    );
+    for (const entries of cliLists) {
+      for (const entry of entries) allItems.push(entry);
+    }
+  }
+
   allItems.sort(compareSubagentItems);
   const runningCount = allItems.filter((item) => ACTIVE_ITEM_STATES.has(item.state)).length;
   const totalCount = allItems.length;
   const items = allItems.slice(0, limit);
 
   const targets = items
-    .filter((item) => ACTIVE_ITEM_STATES.has(item.state))
+    .filter((item) => item.kind !== 'cli-agent' && ACTIVE_ITEM_STATES.has(item.state))
     .slice(0, LIVE_PROGRESS_MAX_TARGETS);
   if (targets.length > 0) {
     await Promise.all(
@@ -212,6 +360,103 @@ async function getSubagentsListApi({
   };
 }
 
+async function getCliAgentTimeline(
+  cliRef,
+  { env, fetchFn, activeId, isFresh, config, homeDir, id }
+) {
+  const parentId = cliRef.parentConversationId;
+  const baseOffset = Math.max(0, cliRef.stepIndex - 1);
+  const [sumRes, firstRes] = await Promise.all([
+    callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500, fresh: isFresh }).catch(() => ({
+      ok: false,
+    })),
+    callLanguageServer(
+      'GetCascadeTrajectorySteps',
+      { cascadeId: parentId, stepOffset: baseOffset },
+      { env, fetchFn, timeoutMs: 4000, fresh: isFresh }
+    ).catch(() => ({ ok: false })),
+  ]);
+
+  const firstPayload = firstRes.ok
+    ? extractStepsPayload(firstRes.data)
+    : { steps: null, totalSteps: 0, hasMore: null };
+  if (!Array.isArray(firstPayload.steps)) {
+    return {
+      ok: false,
+      available: false,
+      error: firstRes.reason || 'steps_unavailable',
+      ...config,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  let allSteps = firstPayload.steps.slice();
+  let payloadHasMore = firstPayload.hasMore;
+  let extraBatches = 0;
+  while (extraBatches < MAX_TIMELINE_EXTRA_BATCHES) {
+    if (payloadHasMore === false) break;
+    const totalSteps = firstPayload.totalSteps || 0;
+    const continuePaging =
+      totalSteps > 0 ? baseOffset + allSteps.length < totalSteps : payloadHasMore === true;
+    if (!continuePaging) break;
+    const nextRes = await callLanguageServer(
+      'GetCascadeTrajectorySteps',
+      { cascadeId: parentId, stepOffset: baseOffset + allSteps.length },
+      { env, fetchFn, timeoutMs: 4000, fresh: isFresh }
+    ).catch(() => ({ ok: false }));
+    if (!nextRes.ok) break;
+    const nextPayload = extractStepsPayload(nextRes.data);
+    if (!Array.isArray(nextPayload.steps) || nextPayload.steps.length === 0) break;
+    allSteps = allSteps.concat(nextPayload.steps);
+    payloadHasMore = nextPayload.hasMore;
+    extraBatches += 1;
+  }
+
+  const rawIndex = sumRes.ok ? sumRes.data?.trajectorySummaries : null;
+  const summaries = rawIndex && typeof rawIndex === 'object' && !Array.isArray(rawIndex) ? rawIndex : {};
+  const parentSummary = Object.prototype.hasOwnProperty.call(summaries, parentId)
+    ? summaries[parentId]
+    : null;
+  const parentTitle = resolveParentTitle(parentId, parentSummary, summaries, activeId);
+  const entries = subagentCardsCore.extractCliAgentsFromSteps(allSteps, {
+    stepOffset: baseOffset,
+    parentConversationId: parentId,
+    parentTitle,
+    isCurrentConversation: Boolean(activeId && parentId === activeId),
+    now: Date.now(),
+  });
+  const entry = entries.find((candidate) => candidate.stepIndex === cliRef.stepIndex || candidate.id === id);
+  if (!entry) {
+    return {
+      ok: false,
+      available: false,
+      error: 'cli_agent_not_found',
+      ...config,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  let liveLogText = '';
+  if (
+    entry._taskLogPath &&
+    (entry.state === 'running' ||
+      !entry._outputText ||
+      /running\s+as\s+a\s+background\s+task/i.test(entry._outputText))
+  ) {
+    liveLogText = await readSafeTaskLogTail(entry._taskLogPath, { homeDir });
+  }
+  const timeline = subagentCardsCore.buildCliAgentTimeline(entry, { liveLogText });
+  return {
+    ok: true,
+    available: true,
+    ...config,
+    item: stripInternalCliFields({ ...entry, progress: timeline.progress }),
+    timeline,
+    progress: timeline.progress,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
 async function getSubagentTimelineApi({
   env = process.env,
   fetchFn = typeof fetch === 'function' ? fetch : null,
@@ -219,6 +464,7 @@ async function getSubagentTimelineApi({
   activeConversationId = '',
   fresh = false,
   readConfigFn,
+  homeDir,
 } = {}) {
   env = snapshotHostEnv(env);
   const id = String(cascadeId || '').trim();
@@ -226,6 +472,11 @@ async function getSubagentTimelineApi({
   const activeId = String(activeConversationId || '').trim();
   const isFresh = Boolean(fresh);
   const config = readSubagentConfig(readConfigFn);
+
+  const cliRef = subagentCardsCore.parseCliAgentId(id);
+  if (cliRef) {
+    return getCliAgentTimeline(cliRef, { env, fetchFn, activeId, isFresh, config, homeDir, id });
+  }
 
   const stepsReq = { cascadeId: id, stepOffset: 0 };
   const [sumRes, stepsRes] = await Promise.all([
@@ -332,4 +583,9 @@ async function focusParentConversationInHost({ conversationId = '', parentTitle 
   return lastResult;
 }
 
-export { getSubagentsListApi, getSubagentTimelineApi, focusParentConversationInHost };
+export {
+  getSubagentsListApi,
+  getSubagentTimelineApi,
+  focusParentConversationInHost,
+  readSafeTaskLogTail,
+};

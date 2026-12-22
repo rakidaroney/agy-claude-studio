@@ -1174,6 +1174,9 @@
           shouldContinue: entry.dotOnly ? isCurrent : undefined,
         }));
         if (!isCurrent() || (!res && !reusableParent && !reusedChildAnalysis)) return entry.data;
+        if (res && typeof runtime.onActiveTrajectoryPayload === 'function') {
+          try { runtime.onActiveTrajectoryPayload(cascadeId, res); } catch {}
+        }
         const knownMax = getKnownMaxContextForCard(null, entry.data);
         const analyzed = reusedChildAnalysis
           ? reusedChildAnalysis

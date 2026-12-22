@@ -8,6 +8,7 @@ import {
   getSubagentsListApi,
   getSubagentTimelineApi,
   focusParentConversationInHost,
+  readSafeTaskLogTail,
 } from './server/subagents-api.mjs';
 import {
   buildBaseSubagentsHtml,
@@ -187,6 +188,7 @@ export {
   getSubagentsListApi,
   getSubagentTimelineApi,
   focusParentConversationInHost,
+  readSafeTaskLogTail,
   SUBAGENTS_STYLE_PARTS,
   SUBAGENTS_SCRIPT_PARTS,
 };

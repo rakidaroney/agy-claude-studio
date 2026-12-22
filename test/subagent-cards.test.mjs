@@ -1405,6 +1405,48 @@ test('newly launched running subagent auto-opens the right auxiliary pane once a
   });
 });
 
+test('onActiveTrajectoryPayload seeds historical CLI agents without opening and auto-opens for a new running CLI step', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  f.api.syncSubagentCards();
+  assert.equal(typeof f.api.onActiveTrajectoryPayload, 'function');
+
+  const historicalStep = {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { createdAt: '2026-12-22T02:00:00Z' },
+    runCommand: {
+      commandLine: 'qodercli -p "Old task" --model sonnet',
+      combinedOutput: 'Command exited with code 0\n\nCommand output:\nold result',
+    },
+  };
+
+  f.api.onActiveTrajectoryPayload('p1', {
+    trajectory: { steps: [historicalStep] },
+  });
+  assert.equal(f.openCalls.length, 0, 'historical CLI commands must not steal focus');
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 0);
+  assert.equal(f.api.getSubagentCardsState().autoOpenedCount, 1);
+
+  const runningStep = {
+    type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+    status: 'CORTEX_STEP_STATUS_RUNNING',
+    metadata: { createdAt: '2026-12-22T03:00:00Z', toolSummary: 'New task' },
+    runCommand: { commandLine: 'qodercli -p "New task" --model sonnet' },
+  };
+  f.api.onActiveTrajectoryPayload('p1', {
+    steps: [historicalStep, runningStep],
+    stepOffset: 0,
+  });
+
+  assert.deepEqual(f.openCalls, [{ forceSwitch: true }]);
+  assert.deepEqual(frame.messagesOfType('ag-cs:focus-subagent'), [
+    { type: 'ag-cs:focus-subagent', subagentId: 'cli:p1:1' },
+  ]);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, 'cli:p1:1');
+  assert.equal(f.api.getSubagentCardsState().autoOpenedCount, 2);
+});
+
 test('repeated updates for the same subagent never reopen the pane or resend focus', (t) => {
   const f = createRendererFixture(t);
   const frame = appendSubagentsIframe(f.env);
@@ -2022,4 +2064,465 @@ test('getSubagentCardsCopy provides complete detail panel copy for all five lang
     core.getSubagentCardsCopy('zh-TW').detailClose,
     core.getSubagentCardsCopy('yue').detailClose
   );
+});
+
+test('stripAnsi removes CSI/OSC sequences and normalizes line endings', () => {
+  assert.equal(
+    core.stripAnsi('\u001b[31mred\u001b[0m\r\nline2\rline3\u001b]0;title\u0007'),
+    'red\nline2\nline3'
+  );
+  assert.equal(core.stripAnsi('\u001b[1;32mok\u001b[m\u001b]8;;https://x\u001b\\link'), 'oklink');
+  assert.equal(core.stripAnsi(''), '');
+  assert.equal(core.stripAnsi(null), '');
+});
+
+test('parseCliAgentId parses valid CLI ids and rejects malformed ids', () => {
+  assert.deepEqual(core.parseCliAgentId('cli:conv-123:0'), {
+    parentConversationId: 'conv-123',
+    stepIndex: 0,
+  });
+  assert.deepEqual(core.parseCliAgentId('cli:conv-123:42'), {
+    parentConversationId: 'conv-123',
+    stepIndex: 42,
+  });
+
+  for (const invalid of [
+    null,
+    undefined,
+    '',
+    'cli:conv-1',
+    'cli::1',
+    'cli:conv-1:-1',
+    'cli:conv-1:abc',
+    'cli:conv-1:1.5',
+    'cli:conv 1:1',
+    'cli:conv:1:2',
+    'cli:..:1',
+    'cli:a..b:1',
+    'subconv:conv-1:1',
+  ]) {
+    assert.equal(core.parseCliAgentId(invalid), null, `expected null for ${JSON.stringify(invalid)}`);
+  }
+});
+
+test('detectCliAgentCommand detects supported CLIs and extracts model, workdir, and prompt', () => {
+  assert.deepEqual(core.detectCliAgentCommand('qodercli -p "Fix bug"'), {
+    cliTool: 'qodercli',
+    cliLabel: 'Qoder CLI',
+    model: '',
+    workdir: '',
+    promptText: 'Fix bug',
+    matchedSegment: 'qodercli -p "Fix bug"',
+  });
+
+  const qoder = core.detectCliAgentCommand(
+    'FOO=1 timeout 30s env BAR="x y" nohup /usr/local/bin/qodercli --print --model=claude-sonnet -w /repo "Fix parser" > out.log 2>&1 &'
+  );
+  assert.equal(qoder.cliTool, 'qodercli');
+  assert.equal(qoder.cliLabel, 'Qoder CLI');
+  assert.equal(qoder.model, 'claude-sonnet');
+  assert.equal(qoder.workdir, '/repo');
+  assert.equal(qoder.promptText, 'Fix parser');
+
+  const qoderCwd = core.detectCliAgentCommand('nice -n 10 qodercli -m gpt -C /repo -p hi');
+  assert.equal(qoderCwd.model, 'gpt');
+  assert.equal(qoderCwd.workdir, '/repo');
+  assert.equal(qoderCwd.promptText, 'hi');
+
+  const codex = core.detectCliAgentCommand('codex exec -m gpt-5 "fix tests"');
+  assert.equal(codex.cliTool, 'codex');
+  assert.equal(codex.cliLabel, 'Codex CLI');
+  assert.equal(codex.model, 'gpt-5');
+  assert.equal(codex.promptText, 'fix tests');
+
+  assert.equal(core.detectCliAgentCommand('codex -p "single"').promptText, 'single');
+  assert.equal(core.detectCliAgentCommand('codex --prompt "single"').cliLabel, 'Codex CLI');
+
+  const kimi = core.detectCliAgentCommand('kimi --print --prompt "review"');
+  assert.equal(kimi.cliTool, 'kimi');
+  assert.equal(kimi.cliLabel, 'Kimi CLI');
+  assert.equal(kimi.promptText, 'review');
+  assert.equal(core.detectCliAgentCommand('kimi -p "review"').promptText, 'review');
+
+  const grok = core.detectCliAgentCommand('grok --single "explain"');
+  assert.equal(grok.cliTool, 'grok');
+  assert.equal(grok.cliLabel, 'Grok CLI');
+  assert.equal(grok.promptText, 'explain');
+  assert.equal(core.detectCliAgentCommand('grok -p "explain"').promptText, 'explain');
+  assert.equal(core.detectCliAgentCommand('grok --prompt "explain"').promptText, 'explain');
+
+  const hermes = core.detectCliAgentCommand('hermes chat -q "summarize"');
+  assert.equal(hermes.cliTool, 'hermes');
+  assert.equal(hermes.cliLabel, 'Hermes CLI');
+  assert.equal(hermes.promptText, 'summarize');
+  assert.equal(core.detectCliAgentCommand('hermes -z "summarize"').promptText, 'summarize');
+
+  const claude = core.detectCliAgentCommand('claude --print --model opus "hello"');
+  assert.equal(claude.cliTool, 'claude');
+  assert.equal(claude.cliLabel, 'Claude CLI');
+  assert.equal(claude.model, 'opus');
+  assert.equal(claude.promptText, 'hello');
+});
+
+test('detectCliAgentCommand handles heredocs, quoted separators, and rejects false positives', () => {
+  const heredoc = core.detectCliAgentCommand(
+    "qodercli -p <<'PROMPT'\nPlease check qodercli and codex mentions here\nPROMPT"
+  );
+  assert.equal(heredoc.cliTool, 'qodercli');
+  assert.equal(heredoc.promptText, 'Please check qodercli and codex mentions here');
+
+  const heredocTabs = core.detectCliAgentCommand(
+    'qodercli --print <<-EOF\n\tprompt body\n\tEOF'
+  );
+  assert.equal(heredocTabs.promptText, 'prompt body');
+
+  const quoted = core.detectCliAgentCommand("cd /repo && qodercli -p 'a; b | c && d'");
+  assert.equal(quoted.promptText, 'a; b | c && d');
+  assert.equal(quoted.matchedSegment, "qodercli -p 'a; b | c && d'");
+
+  assert.equal(core.detectCliAgentCommand("cat <<'EOF'\nqodercli -p nope\nEOF"), null);
+  assert.equal(core.detectCliAgentCommand('node -e \'require("child_process").execSync("qodercli -p hi")\''), null);
+  assert.equal(core.detectCliAgentCommand('grep qodercli src/file.js'), null);
+  assert.equal(core.detectCliAgentCommand('echo qodercli -p hi'), null);
+  assert.equal(core.detectCliAgentCommand(''), null);
+
+  for (const rejected of [
+    'qodercli --help',
+    'qodercli -h',
+    'qodercli --version',
+    'qodercli -v',
+    'qodercli --list-models',
+    'qodercli login',
+    'qodercli logout',
+    'qodercli auth status',
+    'qodercli config set x',
+    'qodercli',
+    'codex --version',
+    'codex login',
+    'codex --help',
+    'codex',
+    'kimi login',
+    'kimi doctor',
+    'kimi --version',
+    'grok doctor',
+    'grok --help',
+    'hermes --version',
+    'hermes --help',
+    'hermes',
+    'claude --version',
+    'claude --help',
+    'claude "no print flag"',
+  ]) {
+    assert.equal(core.detectCliAgentCommand(rejected), null, `expected null for ${rejected}`);
+  }
+});
+
+test('extractCliAgentsFromSteps extracts running, background, completed, error, and cancelled states', () => {
+  const now = Date.parse('2026-11-25T03:00:00Z');
+  const steps = [
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_RUNNING',
+      metadata: { createdAt: '2026-11-25T02:00:00Z', toolSummary: 'Fix login flow' },
+      runCommand: {
+        commandLine: 'qodercli -p "Fix login" --model sonnet -w /repo/app',
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:10Z' },
+      runCommand: {
+        commandLine: 'codex exec "background work"',
+        combinedOutput:
+          'Tool is running as a background task. Task id is "conv-1/task-2". Output will be saved to file:///home/u/.system_generated/tasks/task-2.log',
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:20Z' },
+      runCommand: {
+        commandLine: 'kimi -p "background done"',
+        combinedOutput: {
+          full: 'Tool is running as a background task. Task id is "conv-1/task-3".',
+          truncated: 'placeholder',
+        },
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-11-25T02:01:00Z',
+        sourceSteps: [{ stepIndex: 2 }],
+      },
+      systemMessage: {
+        text: [
+          '<SYSTEM_MESSAGE>',
+          '[Message] sender=conv-1/task-3 content=Task id "conv-1/task-3" finished with result:',
+          'Command exited with code 0',
+          '',
+          'Command output:',
+          'background complete',
+          '</SYSTEM_MESSAGE>',
+        ].join('\n'),
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { createdAt: '2026-11-25T02:00:30Z' },
+      runCommand: {
+        commandLine: 'grok -p "failing run"',
+        combinedOutput: 'Command exited with code 2\n\nCommand output:\nfailed',
+        exitCode: 2,
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 4,
+      metadata: { createdAt: '2026-11-25T02:00:40Z' },
+      runCommand: {
+        commandLine: 'claude -p "numeric error"',
+        combinedOutput: 'boom',
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 5,
+      metadata: { createdAt: '2026-11-25T02:00:50Z' },
+      runCommand: {
+        commandLine: 'hermes chat -q "numeric cancel"',
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      userRejected: true,
+      metadata: { createdAt: '2026-11-25T02:00:55Z' },
+      runCommand: { commandLine: 'claude -p "rejected run"' },
+    },
+    toolStep('run_command', { CommandLine: 'claude -p "generic shape"' }, {
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-11-25T02:01:10Z',
+        toolCall: { name: 'run_command', argumentsJson: JSON.stringify({ CommandLine: 'claude -p "generic shape"' }) },
+      },
+      generic: { output: 'Command exited with code 0\n\nCommand output:\ndone' },
+    }),
+    toolStep('run_command', { CommandLine: 'echo not a cli agent' }),
+  ];
+
+  const entries = core.extractCliAgentsFromSteps(steps, {
+    parentConversationId: 'conv-1',
+    parentTitle: 'Main Chat',
+    isCurrentConversation: true,
+    now,
+  });
+  assert.equal(entries.length, 8);
+
+  const syncRunning = entries[0];
+  assert.equal(syncRunning.id, 'cli:conv-1:0');
+  assert.equal(syncRunning.kind, 'cli-agent');
+  assert.equal(syncRunning.cliTool, 'qodercli');
+  assert.equal(syncRunning.cliLabel, 'Qoder CLI');
+  assert.equal(syncRunning.model, 'sonnet');
+  assert.equal(syncRunning.workdir, '/repo/app');
+  assert.equal(syncRunning.role, 'Fix login flow');
+  assert.equal(syncRunning.title, 'Fix login flow');
+  assert.equal(syncRunning.typeName, 'Qoder CLI');
+  assert.equal(syncRunning.parentConversationId, 'conv-1');
+  assert.equal(syncRunning.parentTitle, 'Main Chat');
+  assert.equal(syncRunning.rootConversationId, 'conv-1');
+  assert.equal(syncRunning.isCurrentConversation, true);
+  assert.equal(syncRunning.state, 'running');
+  assert.equal(syncRunning.stepCount, 1);
+  assert.equal(syncRunning.liveStepCount, 1);
+  assert.equal(syncRunning.createdAtMs, Date.parse('2026-11-25T02:00:00Z'));
+  assert.equal(syncRunning.updatedAtMs, now);
+  assert.equal(syncRunning._promptText, 'Fix login');
+  assert.equal(syncRunning._commandLine, 'qodercli -p "Fix login" --model sonnet -w /repo/app');
+  assert.equal(syncRunning.progress.activity.kind, 'running_command');
+  assert.equal(syncRunning.progress.activity.detail, 'Fix login flow');
+
+  const bgRunning = entries[1];
+  assert.equal(bgRunning.cliTool, 'codex');
+  assert.equal(bgRunning.state, 'running');
+  assert.equal(bgRunning.taskId, 'conv-1/task-2');
+  assert.equal(bgRunning._taskLogPath, 'file:///home/u/.system_generated/tasks/task-2.log');
+  assert.equal(bgRunning.role, 'background work');
+
+  const bgDone = entries[2];
+  assert.equal(bgDone.cliTool, 'kimi');
+  assert.equal(bgDone.state, 'done');
+  assert.equal(bgDone.exitCode, 0);
+  assert.equal(bgDone.taskId, 'conv-1/task-3');
+  assert.equal(bgDone.updatedAtMs, Date.parse('2026-11-25T02:01:00Z'));
+  assert.match(bgDone._outputText, /background complete/);
+
+  const failed = entries[3];
+  assert.equal(failed.cliTool, 'grok');
+  assert.equal(failed.state, 'error');
+  assert.equal(failed.exitCode, 2);
+
+  assert.equal(entries[4].state, 'error');
+  assert.equal(entries[5].state, 'cancelled');
+  assert.equal(entries[6].state, 'cancelled');
+  assert.equal(entries[7].cliTool, 'claude');
+  assert.equal(entries[7].state, 'done');
+  assert.equal(entries[7].exitCode, 0);
+  assert.equal(entries[7].role, 'generic shape');
+
+  const offsetEntries = core.extractCliAgentsFromSteps(
+    [steps[0]],
+    { stepOffset: 5, parentConversationId: 'conv-9', now }
+  );
+  assert.equal(offsetEntries.length, 1);
+  assert.equal(offsetEntries[0].id, 'cli:conv-9:5');
+  assert.equal(offsetEntries[0].stepIndex, 5);
+  assert.equal(offsetEntries[0].title, offsetEntries[0].role);
+});
+
+test('extractCliAgentsFromSteps resolves background completion by sender/task id without sourceSteps', () => {
+  const now = Date.parse('2026-11-25T04:00:00Z');
+  const entries = core.extractCliAgentsFromSteps(
+    [
+      {
+        type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-11-25T03:00:00Z' },
+        runCommand: {
+          commandLine: 'qodercli -p <<\'EOF\'\nRun background task\nEOF',
+          combinedOutput:
+            'Tool is running as a background task. Task id is "conv-7/task-4".\nOutput will be saved to file:///tmp/conv/.system_generated/tasks/task-4.log',
+        },
+      },
+      {
+        step: {
+          case: 'systemMessage',
+          value: {
+            text: '[Message] sender=conv-7/task-4 content=Task id "conv-7/task-4" finished with result:\nexit code: 0\nall done',
+          },
+        },
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { createdAt: '2026-11-25T03:05:00Z' },
+      },
+    ],
+    { parentConversationId: 'conv-7', now }
+  );
+  assert.equal(entries.length, 1);
+  const entry = entries[0];
+  assert.equal(entry.state, 'done');
+  assert.equal(entry.exitCode, 0);
+  assert.equal(entry.taskId, 'conv-7/task-4');
+  assert.equal(entry._taskLogPath, 'file:///tmp/conv/.system_generated/tasks/task-4.log');
+  assert.equal(entry._promptText, 'Run background task');
+  assert.equal(entry.role, 'Run background task');
+  assert.equal(entry.updatedAtMs, Date.parse('2026-11-25T03:05:00Z'));
+  assert.match(entry._outputText, /all done/);
+});
+
+test('buildCliAgentTimeline builds tool and response items and prefers live log when appropriate', () => {
+  const entry = {
+    cliTool: 'qodercli',
+    cliLabel: 'Qoder CLI',
+    cliToolLabel: 'ignored',
+    model: 'sonnet',
+    workdir: '/repo/app',
+    state: 'running',
+    stepIndex: 4,
+    exitCode: null,
+    role: 'Fix login',
+    createdAtMs: 1000,
+    updatedAtMs: 2000,
+    progress: null,
+    _promptText: 'Fix login',
+    _commandLine: 'qodercli -p "Fix login"',
+    _outputText: 'Tool is running as a background task. Task id is "conv/task-1".',
+  };
+  const liveLogText = [
+    '\u001b[32mDuration: 12s\u001b[0m',
+    'Command exited with code 0',
+    '',
+    'Command output:',
+    '\u001b[1mAll tests passed\u001b[0m',
+  ].join('\n');
+  const timeline = core.buildCliAgentTimeline(entry, { liveLogText });
+  assert.equal(timeline.totalSteps, 1);
+  assert.equal(timeline.taskPrompt, 'Fix login');
+  assert.equal(timeline.items.length, 3);
+
+  const task = timeline.items[0];
+  assert.equal(task.kind, 'task');
+  assert.equal(task.id, 'step-4-task');
+  assert.equal(task.stepIndex, 4);
+  assert.equal(task.text, 'Fix login');
+  assert.equal(task.createdAtMs, 1000);
+
+  const tool = timeline.items[1];
+  assert.equal(tool.kind, 'tool');
+  assert.equal(tool.toolName, 'run_command');
+  assert.equal(tool.activityKind, 'running_command');
+  assert.equal(tool.title, 'Qoder CLI · sonnet');
+  assert.equal(tool.detail, 'Qoder CLI · sonnet · app');
+  assert.equal(tool.status, 'running');
+  assert.match(tool.argsText, /CLI: Qoder CLI/);
+  assert.match(tool.argsText, /Model: sonnet/);
+  assert.match(tool.argsText, /CWD: \/repo\/app/);
+  assert.equal(tool.argsText.includes('Exit code'), false);
+  assert.equal(tool.argsPreview, tool.argsText);
+  assert.match(tool.outputText, /All tests passed/);
+  assert.equal(tool.outputPreview, tool.outputText);
+
+  const response = timeline.items[2];
+  assert.equal(response.kind, 'response');
+  assert.equal(response.text, 'All tests passed');
+  assert.equal(response.active, true);
+  assert.equal(typeof timeline.progress, 'object');
+  assert.equal(timeline.progress.activity.kind, 'running_command');
+
+  const placeholderOnly = core.buildCliAgentTimeline(
+    { ...entry, _promptText: '', _outputText: 'Tool is running as a background task. Task id is "conv/task-1".' }
+  );
+  assert.equal(placeholderOnly.taskPrompt, 'qodercli -p "Fix login"');
+  assert.equal(placeholderOnly.items.length, 2);
+  assert.deepEqual(placeholderOnly.items.map((item) => item.kind), ['task', 'tool']);
+
+  const completed = core.buildCliAgentTimeline(
+    {
+      cliTool: 'claude',
+      cliLabel: 'Claude CLI',
+      workdir: 'C:\\work\\proj',
+      state: 'error',
+      stepIndex: 7,
+      exitCode: 1,
+      createdAtMs: 5000,
+      updatedAtMs: 6000,
+      _commandLine: 'claude -p "run"',
+      _outputText: [
+        'Duration: 1.2s',
+        'Command exited with code 1',
+        '',
+        'Command output:',
+        '\u001b[31merror line\u001b[0m',
+      ].join('\r\n'),
+    },
+    { liveLogText: 'ignored live log' }
+  );
+  assert.deepEqual(completed.items.map((item) => item.kind), ['task', 'tool', 'response']);
+  assert.equal(completed.items[1].status, 'error');
+  assert.equal(completed.items[1].detail, 'Claude CLI · proj');
+  assert.match(completed.items[1].argsText, /Exit code: 1/);
+  assert.equal(completed.items[2].text, 'error line');
+  assert.equal(completed.taskPrompt, 'claude -p "run"');
+
+  const longOutput = 'x'.repeat(13000);
+  const truncated = core.buildCliAgentTimeline({
+    cliLabel: 'Codex CLI',
+    state: 'done',
+    stepIndex: 1,
+    _outputText: longOutput,
+  });
+  assert.equal(truncated.items[0].outputText.length, 12000);
 });

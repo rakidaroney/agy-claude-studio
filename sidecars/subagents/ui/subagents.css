@@ -392,6 +392,12 @@ body {
   white-space: nowrap;
 }
 
+.sa-card-kind.is-cli {
+  color: var(--sa-accent);
+  background: color-mix(in srgb, var(--sa-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sa-accent) 30%, transparent);
+}
+
 .sa-parent {
   display: flex;
   align-items: center;
