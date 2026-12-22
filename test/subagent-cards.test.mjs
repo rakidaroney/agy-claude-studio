@@ -1080,6 +1080,20 @@ function createDomEnv() {
       const set = windowListeners.get(type);
       return set ? set.size : 0;
     },
+    dispatch: (type, extra = {}) => {
+      const ev = {
+        type,
+        target: windowMock,
+        currentTarget: windowMock,
+        defaultPrevented: false,
+        preventDefault() { ev.defaultPrevented = true; },
+        stopPropagation() { ev.stopped = true; },
+        ...extra,
+      };
+      const set = windowListeners.get(type);
+      if (set) for (const fn of Array.from(set)) fn.call(windowMock, ev);
+      return ev;
+    },
   };
 
   const storage = new Map();
@@ -1096,7 +1110,7 @@ function createDomEnv() {
     throw new Error('unexpected fetch');
   };
 
-  const locationMock = { protocol: 'http:', hostname: 'localhost', pathname: '/' };
+  const locationMock = { protocol: 'http:', hostname: 'localhost', pathname: '/', origin: 'http://localhost' };
 
   return {
     document: documentMock,
@@ -1110,6 +1124,7 @@ function createDomEnv() {
       visibility: (el && el.style && el.style.visibility) || '',
     }),
     body,
+    makeEl,
     appendHost(tag, opts = {}) {
       const el = makeEl(tag);
       if (opts.className) el.className = opts.className;
@@ -1195,34 +1210,34 @@ function createRendererFixture(t, options = {}) {
   const env = createDomEnv();
   const fakeClock = createFakeClock();
   const restoreGlobals = installDomGlobals(env, fakeClock.clock);
-  const activeState = {
+  const state = {
     activeConversationId: options.activeConversationId || 'p1',
     language: options.language || 'zh-CN',
+    dark: Boolean(options.dark),
+    palette: options.palette || 'host',
   };
   const hostState = {
     cascadeTrajectorySummaries: {},
     trajectorySummaries: { summaries: {} },
-    conversation: { convoState: { cascadeId: activeState.activeConversationId } },
+    conversation: { convoState: { cascadeId: state.activeConversationId } },
   };
-  const providers = new Map();
-  const providerCalls = [];
-  const svc = { getCascadeTrajectorySteps: null };
+  const openCalls = [];
   const store = { getState: () => hostState };
   const runtime = {
-    cfg: { subagentCards: options.subagentCards !== false, language: activeState.language },
+    cfg: {
+      subagentCards: options.subagentCards !== false,
+      language: state.language,
+      paletteFollowSystem: Boolean(options.paletteFollowSystem),
+    },
     destroyed: Boolean(options.destroyed),
-    initialConfig: { language: activeState.language },
+    initialConfig: { language: state.language },
     setTimeout: fakeClock.setTimeoutFn,
     clearTimeout: fakeClock.clearTimeoutFn,
-    getLang: () => activeState.language,
-    ensureHooks: () => ({ svc, store }),
+    getLang: () => state.language,
+    ensureHooks: () => ({ svc: {}, store }),
     findHostReduxStore: () => store,
-    foregroundConversationId: () => activeState.activeConversationId,
-    resolveActiveConversationIdForHost: () => activeState.activeConversationId,
-    findCascadeAgentStateProvider: (id, scopeEl, opts) => {
-      providerCalls.push({ id, scopeEl, opts });
-      return providers.get(id) || null;
-    },
+    foregroundConversationId: () => state.activeConversationId,
+    resolveActiveConversationIdForHost: () => state.activeConversationId,
     normalizeCascadeId: (value) => String(value == null ? '' : value).trim(),
     sameCascadeId: (a, b) => {
       const left = String(a == null ? '' : a).trim();
@@ -1233,6 +1248,12 @@ function createRendererFixture(t, options = {}) {
       const tailB = right.split('/').filter(Boolean).pop() || '';
       return Boolean(tailA && tailA === tailB);
     },
+    isDarkTheme: () => state.dark,
+    getEffectivePalette: () => state.palette,
+    openSubagentsPane: (opts) => {
+      openCalls.push(opts);
+      return { ok: true, status: 'opened' };
+    },
   };
   const api = createSubagentCards(runtime);
   const fixture = {
@@ -1240,12 +1261,10 @@ function createRendererFixture(t, options = {}) {
     runtime,
     api,
     hostState,
-    providers,
-    providerCalls,
-    svc,
     store,
+    state,
+    openCalls,
     clock: fakeClock.clock,
-    timers: fakeClock.timers,
     advance: fakeClock.advance,
     setSummaries(summaries) {
       hostState.trajectorySummaries = { summaries };
@@ -1254,7 +1273,7 @@ function createRendererFixture(t, options = {}) {
       hostState.cascadeTrajectorySummaries = summaries;
     },
     setActiveConversationId(id) {
-      activeState.activeConversationId = id;
+      state.activeConversationId = id;
       hostState.conversation.convoState.cascadeId = id;
     },
     dispose() {
@@ -1266,306 +1285,368 @@ function createRendererFixture(t, options = {}) {
   return fixture;
 }
 
-test('renderer does not mount when subagentCards is false and cleans up existing DOM', (t) => {
+function appendSubagentsIframe(env, {
+  src = 'http://localhost:4020/agy-claude-studio--subagents/',
+  slotUrl = src,
+  sidecarId = 'agy-claude-studio/subagents',
+  slotTestId = 'sidecar-iframe-slot',
+} = {}) {
+  const slot = env.makeEl('div');
+  slot.setAttribute('data-testid', slotTestId);
+  if (sidecarId) slot.setAttribute('data-sidecar-id', sidecarId);
+  if (slotUrl) slot.setAttribute('data-sidecar-url', slotUrl);
+  const iframe = env.makeEl('iframe');
+  iframe.setAttribute('src', src);
+  const posted = [];
+  let failPosts = 0;
+  const contentWindow = {
+    postMessage(message, targetOrigin) {
+      if (failPosts > 0) {
+        failPosts -= 1;
+        throw new Error('cold iframe');
+      }
+      posted.push({ message, targetOrigin });
+    },
+  };
+  Object.defineProperty(iframe, 'contentWindow', { value: contentWindow, configurable: true });
+  slot.appendChild(iframe);
+  env.body.appendChild(slot);
+  return {
+    slot,
+    iframe,
+    contentWindow,
+    posted,
+    failNextPosts(count = 1) {
+      failPosts = count;
+    },
+    messagesOfType(type) {
+      return posted
+        .filter((entry) => entry.message && entry.message.type === type)
+        .map((entry) => entry.message);
+    },
+    dispatchLoad() {
+      iframe.dispatch('load');
+    },
+  };
+}
+
+test('aux pane coordinator never mounts a floating dock and initializes existing subagents without opening the pane', (t) => {
   const f = createRendererFixture(t);
-  f.providers.set('a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
   f.setSummaries({
     p1: { status: 2, annotations: { title: 'Main Chat' } },
-    a: subSummary(2, { parent: 'p1', role: 'Worker' }),
+    'old-running': subSummary(2, { parent: 'p1', role: 'Old Worker' }),
   });
+  f.api.syncSubagentCards();
+
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
+  assert.equal(f.env.document.querySelector('[data-ag-cs-subagent-dock="1"]'), null);
+  assert.equal(f.openCalls.length, 0, 'existing subagents on startup must not steal focus');
+  assert.deepEqual(f.api.getSubagentCardsState(), {
+    enabled: true,
+    mode: 'aux-pane',
+    count: 1,
+    runningCount: 1,
+    autoOpenedCount: 1,
+    lastFocusedId: '',
+  });
+  f.api.positionSubagentDock();
+  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
+});
+
+test('newly launched running subagent auto-opens the right auxiliary pane once and posts focus plus activity to the subagents iframe', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'old-run': subSummary(2, { parent: 'p1', role: 'Old Worker', createdTime: 100 }),
+  });
+  f.api.syncSubagentCards();
+
+  assert.equal(f.openCalls.length, 0);
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 0);
+  assert.ok(frame.posted.length > 0);
+  assert.equal(frame.posted.every((entry) => entry.targetOrigin === 'http://localhost:4020'), true);
+  assert.deepEqual(frame.messagesOfType('ag-cs:host-theme').at(-1), {
+    type: 'ag-cs:host-theme',
+    theme: 'light',
+    palette: 'host',
+    followSystem: false,
+  });
+  assert.deepEqual(frame.messagesOfType('ag-cs:active-conversation').at(-1), {
+    type: 'ag-cs:active-conversation',
+    conversationId: 'p1',
+  });
+  assert.deepEqual(frame.messagesOfType('ag-cs:subagent-activity'), [
+    { type: 'ag-cs:subagent-activity', runningCount: 1, totalCount: 1 },
+  ]);
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main Chat' } },
+    'old-run': subSummary(2, { parent: 'p1', role: 'Old Worker', createdTime: 100 }),
+    'new-run': subSummary(2, { parent: 'p1', role: 'New Worker', createdTime: 200 }),
+  });
+  f.api.syncSubagentCards();
+
+  assert.deepEqual(f.openCalls, [{ forceSwitch: true }]);
+  assert.deepEqual(frame.messagesOfType('ag-cs:focus-subagent'), [
+    { type: 'ag-cs:focus-subagent', subagentId: 'new-run' },
+  ]);
+  const activities = frame.messagesOfType('ag-cs:subagent-activity');
+  assert.equal(activities.length, 2);
+  assert.deepEqual(activities.at(-1), { type: 'ag-cs:subagent-activity', runningCount: 2, totalCount: 2 });
+  assert.equal(frame.posted.every((entry) => entry.targetOrigin === 'http://localhost:4020'), true);
+  assert.deepEqual(f.api.getSubagentCardsState(), {
+    enabled: true,
+    mode: 'aux-pane',
+    count: 2,
+    runningCount: 2,
+    autoOpenedCount: 2,
+    lastFocusedId: 'new-run',
+  });
+});
+
+test('repeated updates for the same subagent never reopen the pane or resend focus', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Worker', stepCount: 1 }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(f.openCalls.length, 1);
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 1);
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Worker', stepCount: 2 }),
+  });
+  f.api.syncSubagentCards();
+  f.api.syncSubagentCards();
+  assert.equal(f.openCalls.length, 1);
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 1);
+  assert.equal(f.api.getSubagentCardsState().autoOpenedCount, 1);
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(1, { parent: 'p1', role: 'Worker', stepCount: 3 }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(f.openCalls.length, 1);
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 1);
+});
+
+test('pending focus is delivered once the subagents iframe mounts', (t) => {
+  const f = createRendererFixture(t);
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Cold Worker' }),
+  });
+  f.api.syncSubagentCards();
+  assert.deepEqual(f.openCalls, [{ forceSwitch: true }]);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, '');
+
+  const frame = appendSubagentsIframe(f.env);
+  f.api.syncSubagentCards();
+  assert.deepEqual(frame.messagesOfType('ag-cs:focus-subagent'), [
+    { type: 'ag-cs:focus-subagent', subagentId: 'new-run' },
+  ]);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, 'new-run');
+
+  f.api.syncSubagentCards();
+  assert.equal(frame.messagesOfType('ag-cs:focus-subagent').length, 1);
+});
+
+test('pending focus is retried after a cold iframe fires load', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  frame.failNextPosts(10);
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Cold Worker' }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(frame.posted.length, 0);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, '');
+
+  frame.failNextPosts(0);
+  frame.dispatchLoad();
+  assert.deepEqual(frame.messagesOfType('ag-cs:focus-subagent'), [
+    { type: 'ag-cs:focus-subagent', subagentId: 'new-run' },
+  ]);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, 'new-run');
+  assert.equal(frame.messagesOfType('ag-cs:host-theme').length, 1);
+  assert.equal(frame.messagesOfType('ag-cs:subagent-activity').length, 1);
+});
+
+test('coordinator answers verified iframe theme and conversation requests and ignores foreign sources', (t) => {
+  const f = createRendererFixture(t, { dark: true, palette: 'obsidian-dark', paletteFollowSystem: true });
+  const frame = appendSubagentsIframe(f.env);
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+  frame.posted.length = 0;
+
+  f.env.window.dispatch('message', {
+    source: frame.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  assert.deepEqual(frame.messagesOfType('ag-cs:host-theme'), [
+    { type: 'ag-cs:host-theme', theme: 'dark', palette: 'obsidian-dark', followSystem: true },
+  ]);
+
+  f.setActiveConversationId('p2');
+  f.env.window.dispatch('message', {
+    source: frame.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-active-conversation' },
+  });
+  assert.deepEqual(frame.messagesOfType('ag-cs:active-conversation'), [
+    { type: 'ag-cs:active-conversation', conversationId: 'p2' },
+  ]);
+
+  const before = frame.posted.length;
+  f.env.window.dispatch('message', {
+    source: f.env.window,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  f.env.window.dispatch('message', {
+    source: { postMessage() {} },
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-active-conversation' },
+  });
+  f.env.window.dispatch('message', {
+    source: frame.contentWindow,
+    origin: 'http://evil.example',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  f.env.window.dispatch('message', {
+    source: frame.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:unknown-message' },
+  });
+  assert.equal(frame.posted.length, before);
+
+  frame.posted.length = 0;
+  f.state.dark = false;
+  f.state.palette = 'claude';
+  f.setActiveConversationId('p3');
+  f.api.syncSubagentCards();
+  assert.deepEqual(frame.messagesOfType('ag-cs:host-theme').at(-1), {
+    type: 'ag-cs:host-theme',
+    theme: 'light',
+    palette: 'claude',
+    followSystem: true,
+  });
+  assert.deepEqual(frame.messagesOfType('ag-cs:active-conversation').at(-1), {
+    type: 'ag-cs:active-conversation',
+    conversationId: 'p3',
+  });
+});
+
+test('coordinator ignores subagents iframe candidates on untrusted origins or mismatched sidecar ids', (t) => {
+  const f = createRendererFixture(t);
+  const evil = appendSubagentsIframe(f.env, { src: 'http://evil.example/agy-claude-studio--subagents/' });
+  const studioSlot = appendSubagentsIframe(f.env, {
+    src: 'http://localhost:4030/agy-claude-studio--studio/',
+    sidecarId: 'agy-claude-studio/studio',
+  });
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'new-run': subSummary(2, { parent: 'p1', role: 'Worker' }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(f.openCalls.length, 1);
+  assert.equal(evil.posted.length, 0);
+  assert.equal(studioSlot.posted.length, 0);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, '');
+});
+
+test('focusConversation clicks a matching sidebar row by id, fiber props, or title', (t) => {
+  const f = createRendererFixture(t);
+  const clicks = [];
+  const byId = f.env.appendHost('div', {
+    attrs: { 'data-testid': 'conversation-row-sidebar', 'data-cascade-id': 'conv-1' },
+  });
+  byId.click = () => clicks.push('id');
+  const byFiber = f.env.appendHost('div', { attrs: { 'data-testid': 'conversation-row-sidebar' } });
+  byFiber.__reactFiber$test = { memoizedProps: { conversationId: 'conv-2' } };
+  byFiber.click = () => clicks.push('fiber');
+  const byTitle = f.env.appendHost('div', { attrs: { 'data-testid': 'conversation-row-sidebar' } });
+  byTitle.textContent = '设计讨论';
+  byTitle.click = () => clicks.push('title');
+
+  assert.deepEqual(f.api.focusConversation('conv-1', 'ignored'), { ok: true });
+  assert.deepEqual(f.api.focusConversation('conv-2', ''), { ok: true });
+  assert.deepEqual(f.api.focusConversation('missing', '设计讨论'), { ok: true });
+  assert.deepEqual(clicks, ['id', 'fiber', 'title']);
+  assert.equal(f.api.getSubagentCardsState().lastFocusedId, 'missing');
+  assert.deepEqual(f.api.focusConversation('nope', '不存在'), { ok: false });
+  assert.deepEqual(f.api.focusConversation('', 'x'), { ok: false });
+});
+
+test('disabling or tearing down subagentCards removes listeners and resets state', (t) => {
+  const f = createRendererFixture(t);
+  const frame = appendSubagentsIframe(f.env);
+  f.setSummaries({
+    p1: { status: 2, annotations: { title: 'Main' } },
+    'old-run': subSummary(2, { parent: 'p1', role: 'Worker' }),
+  });
+  f.api.syncSubagentCards();
+  assert.equal(f.env.window.listenerCount('message'), 1);
+  assert.equal(f.api.getSubagentCardsState().enabled, true);
 
   f.runtime.cfg.subagentCards = false;
   f.api.syncSubagentCards();
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
+  assert.equal(f.env.window.listenerCount('message'), 0);
+  assert.deepEqual(f.api.getSubagentCardsState(), {
+    enabled: false,
+    mode: 'aux-pane',
+    count: 0,
+    runningCount: 0,
+    autoOpenedCount: 0,
+    lastFocusedId: '',
+  });
+
+  const before = frame.posted.length;
+  f.env.window.dispatch('message', {
+    source: frame.contentWindow,
+    origin: 'http://localhost:4020',
+    data: { type: 'ag-cs:request-host-theme' },
+  });
+  assert.equal(frame.posted.length, before);
 
   f.runtime.cfg.subagentCards = true;
   f.api.syncSubagentCards();
-  assert.ok(f.env.document.querySelector('.ag-cs-subagent-dock'));
-  assert.equal(f.api.getSubagentCardsState().mounted, true);
-
-  f.runtime.cfg.subagentCards = false;
-  f.api.syncSubagentCards();
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
-  assert.equal(f.timers.size, 0);
-});
-
-test('renderer mounts right-side dock with role, parent scope, steps, elapsed, and progress', (t) => {
-  const f = createRendererFixture(t);
-  const now = f.clock.now;
-  f.setCascadeSummaries({
-    p1: { status: 2, annotations: { title: 'Fallback Parent' } },
-    p2: { status: 2, annotations: { title: 'Other Chat' } },
-  });
-  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main Chat' } } });
-  f.api.syncSubagentCards();
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-
-  const steps1 = [
-    toolStep('update_steps', {
-      steps: [
-        { title: 'Read code', status: 'completed' },
-        { title: 'Fix bug', status: 'in_progress' },
-        { title: 'Run tests', status: 'pending' },
-      ],
-    }),
-    toolStep('run_command', { toolSummary: 'Run unit tests' }, { status: 'CORTEX_STEP_STATUS_RUNNING' }),
-  ];
-  f.providers.set('sub-1', { getState: () => ({ trajectorySlice: { stepsInSlice: steps1 } }) });
-  f.providers.set('sub-2', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-1': subSummary(2, { parent: 'p1', role: 'Code Reviewer', createdTime: now - 4000, stepCount: 5 }),
-    'sub-2': subSummary(2, { parent: 'p2', role: 'Docs Helper', createdTime: now - 2000, stepCount: 2 }),
-  });
-  f.api.syncSubagentCards();
-
-  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
-  assert.ok(dock);
-  assert.equal(dock.getAttribute('data-ag-cs-subagent-dock'), '1');
-  assert.equal(dock.querySelector('.ag-cs-subagent-dock-count').textContent, '2 运行中');
-  const card1 = dock.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-1"]');
-  const card2 = dock.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-2"]');
-  assert.ok(card1 && card2);
-
-  assert.equal(card1.getAttribute('data-state'), 'running');
-  assert.equal(card1.querySelector('.ag-cs-subagent-title').textContent, 'Code Reviewer');
-  assert.equal(card1.querySelector('.ag-cs-subagent-kind').textContent, '子代理');
-  assert.equal(card1.querySelector('.ag-cs-subagent-scope').textContent, '当前会话');
-  assert.equal(card1.querySelector('.ag-cs-subagent-scope').classList.contains('is-current'), true);
-  assert.equal(card1.querySelector('.ag-cs-subagent-parent-title').textContent, 'Main Chat');
-  assert.match(card1.querySelector('.ag-cs-subagent-steps').textContent, /5/);
-  assert.equal(card1.querySelector('.ag-cs-subagent-elapsed').textContent, '4s');
-  assert.equal(card1.querySelector('.ag-cs-subagent-activity-label').textContent, '运行命令');
-  assert.equal(card1.querySelector('.ag-cs-subagent-activity-detail').textContent, 'Run unit tests');
-  assert.equal(card1.querySelector('.ag-cs-subagent-bar-count').textContent, '1/3');
-  assert.equal(card1.querySelector('.ag-cs-subagent-bar-title').textContent, 'Fix bug');
-  assert.equal(card1.querySelector('.ag-cs-subagent-bar-fill').style.width, '33%');
-
-  assert.equal(card2.querySelector('.ag-cs-subagent-scope').textContent, '后台会话');
-  assert.equal(card2.querySelector('.ag-cs-subagent-scope').classList.contains('is-bg'), true);
-  assert.equal(card2.querySelector('.ag-cs-subagent-parent-title').textContent, 'Other Chat');
-  assert.equal(card2.querySelector('.ag-cs-subagent-bar').classList.contains('is-indeterminate'), true);
-
-  assert.equal(f.providerCalls.length, 2);
-  assert.equal(f.providerCalls.every((call) => call.opts && call.opts.fastOnly === true), true);
-  assert.equal(f.api.getSubagentCardsState().runningCount, 2);
-});
-
-test('renderer avoids open right-side panels and conversation view edge', (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Worker' }),
-  });
-  const conv = f.env.appendHost('div', {
-    attrs: { 'data-testid': 'conversation-view' },
-    rect: { left: 0, top: 0, width: 1280, height: 800 },
-  });
-  f.api.syncSubagentCards();
-  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
-  assert.ok(dock);
-  assert.equal(dock.style.right, '16px');
-  assert.equal(dock.style.top, '56px');
-  assert.equal(dock.style.maxHeight, '680px');
-
-  const pinned = f.env.appendHost('div', {
-    className: 'ag-cs-pinned-dock',
-    rect: { left: 900, top: 0, width: 380, height: 800 },
-  });
-  f.api.positionSubagentDock();
-  assert.equal(dock.style.right, '392px');
-
-  pinned.className = 'ag-cs-pinned-dock is-collapsed';
-  pinned._rect = { left: 1252, top: 0, width: 28, height: 800 };
-  f.api.positionSubagentDock();
-  assert.equal(dock.style.right, '40px');
-  pinned.remove();
-
-  const sidePanel = f.env.appendHost('div', {
-    attrs: { 'data-testid': 'side-panel-v2' },
-    rect: { left: 920, top: 0, width: 360, height: 800 },
-  });
-  f.api.positionSubagentDock();
-  assert.equal(dock.style.right, '372px');
-  sidePanel.remove();
-
-  conv._rect = { left: 0, top: 0, width: 1000, height: 800 };
-  f.api.positionSubagentDock();
-  assert.equal(dock.style.right, '292px');
-  conv.remove();
-
-  const hiddenPanel = f.env.appendHost('div', {
-    attrs: { 'data-testid': 'side-panel-v2' },
-    rect: { left: 700, top: 0, width: 500, height: 800 },
-  });
-  hiddenPanel.style.display = 'none';
-  f.api.positionSubagentDock();
-  assert.equal(dock.style.right, '16px');
-  hiddenPanel.remove();
-});
-
-test('renderer renders checklist progress and activity from memory provider steps', (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Worker', createdTime: f.clock.now - 1000, stepCount: 2 }),
-  });
-  f.api.syncSubagentCards();
-
-  const card = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  assert.ok(card);
-  assert.equal(card.querySelector('.ag-cs-subagent-bar').classList.contains('is-indeterminate'), true);
-  assert.equal(card.querySelector('.ag-cs-subagent-bar-fill').classList.contains('is-indeterminate'), true);
-  assert.equal(f.providerCalls.length, 1);
-
-  f.api.syncSubagentCards();
-  assert.equal(f.providerCalls.length, 1, 'same version within 1500ms should reuse provider result');
-
-  const steps = [
-    toolStep('update_steps', {
-      steps: [
-        { title: 'Read', status: 'done' },
-        { title: 'Fix', status: 'completed' },
-        { title: 'Docs', status: 'in_progress' },
-        { title: 'Test', status: 'pending' },
-      ],
-    }),
-    toolStep('read_file', { Path: '/repo/src/ui.js' }, { status: 'CORTEX_STEP_STATUS_RUNNING' }),
-  ];
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: steps } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Worker', createdTime: f.clock.now - 1000, stepCount: 3 }),
-  });
-  f.api.syncSubagentCards();
-  assert.equal(f.providerCalls.length, 2);
-
-  const updated = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  assert.equal(updated.querySelector('.ag-cs-subagent-bar').getAttribute('data-mode'), 'checklist');
-  assert.equal(updated.querySelector('.ag-cs-subagent-bar-count').textContent, '2/4');
-  assert.equal(updated.querySelector('.ag-cs-subagent-bar-title').textContent, 'Docs');
-  assert.equal(updated.querySelector('.ag-cs-subagent-bar-fill').style.width, '50%');
-  assert.equal(updated.querySelector('.ag-cs-subagent-activity-label').textContent, '读取文件');
-  assert.equal(updated.querySelector('.ag-cs-subagent-activity-detail').textContent, 'ui.js');
-  assert.match(updated.querySelector('.ag-cs-subagent-steps').textContent, /3/);
-});
-
-test('renderer keeps pinned cards, pauses expiry on hover, and dismisses immediately', (t) => {
-  const f = createRendererFixture(t);
-  for (const id of ['a', 'b', 'c']) {
-    f.providers.set(id, { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  }
-  const base = {
-    p1: { status: 2, annotations: { title: 'Main' } },
-  };
-  f.setSummaries({
-    ...base,
-    a: subSummary(2, { parent: 'p1', role: 'A', createdTime: f.clock.now - 1000 }),
-    b: subSummary(2, { parent: 'p1', role: 'B', createdTime: f.clock.now - 1000 }),
-    c: subSummary(2, { parent: 'p1', role: 'C', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-  f.setSummaries({
-    ...base,
-    a: subSummary(1, { parent: 'p1', role: 'A', createdTime: f.clock.now - 1000 }),
-    b: subSummary(1, { parent: 'p1', role: 'B', createdTime: f.clock.now - 1000 }),
-    c: subSummary(1, { parent: 'p1', role: 'C', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-
-  const cardA = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="a"]');
-  assert.ok(cardA());
-  assert.equal(cardA().getAttribute('data-state'), 'done');
-  assert.match(cardA().querySelector('.ag-cs-subagent-expire').textContent, /自动收起 15s/);
-
-  cardA().querySelector('.ag-cs-subagent-pin').click();
-  assert.equal(cardA().querySelector('.ag-cs-subagent-pin').classList.contains('is-pinned'), true);
-  assert.equal(cardA().querySelector('.ag-cs-subagent-expire').textContent, '已钉住');
-
-  const cardC = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="c"]');
-  assert.ok(cardC);
-  cardC.dispatch('mouseenter');
-  f.advance(20000);
-
-  assert.ok(cardA(), 'pinned card must survive past linger');
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="b"]'), null);
-  const cardCAfter = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="c"]');
-  assert.ok(cardCAfter, 'hovered card must pause auto-collapse');
-
-  cardCAfter.dispatch('mouseleave');
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="c"]'), null);
-  assert.ok(cardA());
-
-  cardA().querySelector('.ag-cs-subagent-dismiss').click();
-  assert.equal(cardA(), null);
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
-});
-
-test('renderer toggle collapses and expands the card list', (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('d', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main' } },
-    d: subSummary(2, { parent: 'p1', role: 'D', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-
-  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
-  const toggle = dock.querySelector('.ag-cs-subagent-dock-toggle');
-  const list = dock.querySelector('.ag-cs-subagent-list');
-  assert.equal(f.api.getSubagentCardsState().collapsed, false);
-  assert.equal(list.hidden, false);
-
-  toggle.click();
-  assert.equal(f.api.getSubagentCardsState().collapsed, true);
-  assert.equal(dock.classList.contains('is-collapsed'), true);
-  assert.equal(list.hidden, true);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-
-  toggle.click();
-  assert.equal(f.api.getSubagentCardsState().collapsed, false);
-  assert.equal(dock.classList.contains('is-collapsed'), false);
-  assert.equal(list.hidden, false);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.ok(dock.querySelector('.ag-cs-subagent-card[data-subagent-id="d"]'));
-});
-
-test('teardownSubagentCards removes DOM, timers, listeners, and memory state', (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('x', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main' } },
-    x: subSummary(2, { parent: 'p1', role: 'X', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-
-  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
-  assert.ok(dock);
-  dock.querySelector('.ag-cs-subagent-pin').click();
-  dock.querySelector('.ag-cs-subagent-dock-toggle').click();
-  assert.equal(f.api.getSubagentCardsState().mounted, true);
-  assert.equal(f.api.getSubagentCardsState().collapsed, true);
-  assert.ok(f.timers.size > 0);
-  assert.equal(f.env.window.listenerCount('resize'), 1);
+  assert.equal(f.env.window.listenerCount('message'), 1);
+  assert.equal(f.api.getSubagentCardsState().enabled, true);
+  assert.equal(f.api.getSubagentCardsState().autoOpenedCount, 1);
+  assert.equal(f.openCalls.length, 0);
 
   f.api.teardownSubagentCards();
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.deepEqual(f.api.getSubagentCardsState(), { mounted: false, collapsed: false, count: 0, runningCount: 0, inspectedId: '' });
-  assert.equal(f.timers.size, 0);
-  assert.equal(f.env.window.listenerCount('resize'), 0);
-
-  f.api.syncSubagentCards();
-  const fresh = f.env.document.querySelector('.ag-cs-subagent-dock');
-  assert.ok(fresh);
-  const card = fresh.querySelector('.ag-cs-subagent-card[data-subagent-id="x"]');
-  assert.ok(card);
-  assert.equal(card.querySelector('.ag-cs-subagent-pin').classList.contains('is-pinned'), false);
-  assert.equal(f.api.getSubagentCardsState().collapsed, false);
+  assert.equal(f.env.window.listenerCount('message'), 0);
+  assert.deepEqual(f.api.getSubagentCardsState(), {
+    enabled: true,
+    mode: 'aux-pane',
+    count: 0,
+    runningCount: 0,
+    autoOpenedCount: 0,
+    lastFocusedId: '',
+  });
+  frame.posted.length = 0;
+  frame.dispatchLoad();
+  assert.equal(frame.posted.length, 0, 'iframe load listener is detached on teardown');
 });
 
 test('extractSubagentTimelineFromSteps parses task prompts, thinking, tools, outputs, errors, and responses', () => {
@@ -1941,625 +2022,4 @@ test('getSubagentCardsCopy provides complete detail panel copy for all five lang
     core.getSubagentCardsCopy('zh-TW').detailClose,
     core.getSubagentCardsCopy('yue').detailClose
   );
-});
-
-async function flushAsync(rounds = 12) {
-  for (let i = 0; i < rounds; i += 1) {
-    await Promise.resolve();
-  }
-}
-
-function detailPanelSteps() {
-  return [
-    {
-      type: 'CORTEX_STEP_TYPE_USER_INPUT',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000000000 },
-      userInput: {
-        userResponse: 'Investigate widget bug\nCheck parser path\nThird hidden line',
-      },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_GENERATING',
-      metadata: { createdAt: 1700000001000 },
-      plannerResponse: {
-        thinking: 'First inspect widget.js\nThen patch parser\nLine three details',
-        toolCalls: [
-          {
-            id: 'call-1',
-            name: 'read_file',
-            argumentsJson: JSON.stringify({ Path: '/repo/src/widget.js', StartLine: 1, EndLine: 20 }),
-          },
-        ],
-      },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: {
-        createdAt: 1700000002000,
-        toolCall: {
-          id: 'call-1',
-          name: 'read_file',
-          argumentsJson: JSON.stringify({ Path: '/repo/src/widget.js' }),
-        },
-      },
-      viewFile: { absolutePathUri: 'file:///repo/src/widget.js', content: 'const widget = 1;' },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000003000 },
-      plannerResponse: {
-        response: [
-          '### Summary',
-          'Patched **widget.js** with `fix()`.',
-          '',
-          '```js',
-          'const x = "<img src=x onerror=alert(1)>";',
-          '```',
-          '',
-          '- First item',
-          '- Second item',
-          '',
-          '<script>alert(1)</script>',
-        ].join('\n'),
-      },
-    },
-  ];
-}
-
-test('renderer opens detail panel on card click with task, thinking, tool IO, rich response, and close controls', async (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  const resolveCalls = [];
-  f.runtime.resolveTrajectoryPayload = async (id, summaryObj, hooks, opts) => {
-    resolveCalls.push({ id, summaryObj, hooks, opts });
-    return { response: { trajectory: { steps: detailPanelSteps() } } };
-  };
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Detail Worker', createdTime: f.clock.now - 2000, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-
-  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  assert.ok(card());
-  assert.equal(card().getAttribute('tabindex'), '0');
-  assert.equal(card().getAttribute('title'), '查看详情');
-
-  card().click();
-  await flushAsync();
-
-  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
-  assert.equal(card().classList.contains('is-selected'), true);
-  assert.equal(card().getAttribute('aria-expanded'), 'true');
-  const dock = f.env.document.querySelector('.ag-cs-subagent-dock');
-  assert.equal(dock.classList.contains('has-detail'), true);
-  const detail = dock.querySelector('.ag-cs-subagent-detail');
-  assert.ok(detail);
-  assert.ok(dock.querySelector('.ag-cs-subagent-rail'));
-
-  assert.equal(resolveCalls.length, 1);
-  assert.equal(resolveCalls[0].id, 'sub-a');
-  assert.ok(resolveCalls[0].summaryObj);
-  assert.equal(resolveCalls[0].opts.allowTempStream, true);
-  assert.equal(resolveCalls[0].opts.fastProviderOnly, true);
-  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /4/);
-  assert.match(detail.querySelector('.ag-cs-subagent-detail-steps').textContent, /4/);
-
-  const task = detail.querySelector('.ag-cs-subagent-task');
-  assert.ok(task);
-  assert.equal(detail.querySelector('.ag-cs-subagent-task-label').textContent, '任务指令');
-  assert.match(task.querySelector('.ag-cs-subagent-task-body').textContent, /Investigate widget bug/);
-  assert.doesNotMatch(task.querySelector('.ag-cs-subagent-task-body').textContent, /Third hidden line/);
-  detail.querySelector('.ag-cs-subagent-task-head').click();
-  assert.match(detail.querySelector('.ag-cs-subagent-task-body').textContent, /Third hidden line/);
-
-  const think = detail.querySelector('.ag-cs-subagent-think');
-  assert.ok(think);
-  assert.equal(think.classList.contains('is-active'), true);
-  assert.equal(detail.querySelector('.ag-cs-subagent-think-label').textContent, '思考过程');
-  assert.equal(detail.querySelector('.ag-cs-subagent-think-preview').textContent, 'First inspect widget.js');
-  const thinkBody = () => detail.querySelector('.ag-cs-subagent-think-body');
-  assert.ok(thinkBody());
-  assert.match(thinkBody().textContent, /Line three details/);
-  detail.querySelector('.ag-cs-subagent-think-head').click();
-  assert.equal(thinkBody(), null);
-  detail.querySelector('.ag-cs-subagent-think-head').click();
-  assert.ok(thinkBody());
-  assert.match(thinkBody().textContent, /Line three details/);
-
-  const step = detail.querySelector('.ag-cs-subagent-step');
-  assert.ok(step);
-  assert.equal(step.querySelector('.ag-cs-subagent-step-action').textContent, '读取文件');
-  assert.match(step.querySelector('.ag-cs-subagent-step-detail').textContent, /widget\.js/);
-  assert.equal(step.querySelector('.ag-cs-subagent-step-io'), null);
-  step.querySelector('.ag-cs-subagent-step-head').click();
-  const io = detail.querySelector('.ag-cs-subagent-step-io');
-  assert.ok(io);
-  assert.match(io.querySelector('.ag-cs-subagent-step-args pre').textContent, /Path: \/repo\/src\/widget\.js/);
-  assert.match(io.querySelector('.ag-cs-subagent-step-output pre').textContent, /const widget = 1;/);
-
-  const response = detail.querySelector('.ag-cs-subagent-response');
-  assert.ok(response);
-  assert.equal(response.querySelector('.ag-cs-subagent-md-heading').textContent, 'Summary');
-  assert.equal(response.querySelector('.ag-cs-subagent-md-strong').textContent, 'widget.js');
-  assert.equal(response.querySelector('.ag-cs-subagent-md-code-inline').textContent, 'fix()');
-  assert.equal(response.querySelector('.ag-cs-subagent-md-code').textContent, 'const x = "<img src=x onerror=alert(1)>";');
-  assert.equal(response.querySelectorAll('.ag-cs-subagent-md-item').length, 2);
-  assert.equal(response.querySelectorAll('.ag-cs-subagent-md-item')[0].textContent, 'First item');
-  assert.match(response.textContent, /<script>alert\(1\)<\/script>/);
-  assert.equal(response.querySelectorAll('script').length, 0);
-  assert.equal(response.querySelectorAll('img').length, 0);
-  assert.equal(response.querySelectorAll('ul').length, 0);
-  assert.equal(response.querySelectorAll('li').length, 0);
-
-  const stream = detail.querySelector('.ag-cs-subagent-stream');
-  assert.ok(stream);
-  stream.scrollHeight = 400;
-  stream.clientHeight = 100;
-  stream.scrollTop = 0;
-  stream.dispatch('scroll');
-  const jump = detail.querySelector('.ag-cs-subagent-jump-bottom');
-  assert.equal(jump.hidden, false);
-  jump.click();
-  assert.equal(stream.scrollTop, 400);
-  assert.equal(jump.hidden, true);
-
-  detail.querySelector('.ag-cs-subagent-detail-close').click();
-  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
-  assert.equal(card().classList.contains('is-selected'), false);
-  assert.equal(dock.classList.contains('has-detail'), false);
-
-  card().click();
-  await flushAsync();
-  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
-  card().click();
-  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
-});
-
-test('renderer fetches full trajectory via getCascadeTrajectory on inspect, shows loading/empty, and updates live steps', async (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  const svcCalls = [];
-  let pendingResolve = null;
-  const firstSteps = detailPanelSteps();
-  f.svc.getCascadeTrajectory = ({ cascadeId }) => {
-    svcCalls.push(cascadeId);
-    return new Promise((resolve) => {
-      pendingResolve = resolve;
-    });
-  };
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Trajectory Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-  assert.equal(svcCalls.length, 0);
-
-  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  card().click();
-  await flushAsync();
-  const detail = () => f.env.document.querySelector('.ag-cs-subagent-detail');
-  assert.equal(svcCalls[0], 'sub-a');
-  assert.ok(detail());
-  assert.equal(detail().querySelector('.ag-cs-subagent-detail-loading').textContent, '正在加载执行过程…');
-
-  pendingResolve({ response: { trajectory: { steps: firstSteps } } });
-  await flushAsync();
-  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /4/);
-  assert.ok(detail().querySelector('.ag-cs-subagent-task'));
-  assert.equal(detail().querySelector('.ag-cs-subagent-detail-loading'), null);
-
-  f.providers.delete('sub-a');
-  const updatedSteps = [
-    ...firstSteps,
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000004000 },
-      plannerResponse: { response: 'Updated final reply' },
-    },
-  ];
-  f.svc.getCascadeTrajectory = async ({ cascadeId }) => {
-    svcCalls.push(cascadeId);
-    return { response: { trajectory: { steps: updatedSteps } } };
-  };
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, {
-      parent: 'p1',
-      role: 'Trajectory Worker',
-      createdTime: f.clock.now - 1000,
-      stepCount: 5,
-      lastModifiedTime: '2026-11-25T02:00:09Z',
-    }),
-  });
-  f.api.syncSubagentCards();
-  f.advance(180);
-  await flushAsync();
-  assert.ok(svcCalls.length >= 2);
-  assert.match(card().querySelector('.ag-cs-subagent-steps').textContent, /5/);
-  assert.match(detail().querySelector('.ag-cs-subagent-stream').textContent, /Updated final reply/);
-
-  const emptyCardId = 'sub-empty';
-  f.providers.set(emptyCardId, { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.svc.getCascadeTrajectory = async ({ cascadeId }) => {
-    svcCalls.push(cascadeId);
-    return { response: { trajectory: { steps: [] } } };
-  };
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, {
-      parent: 'p1',
-      role: 'Trajectory Worker',
-      createdTime: f.clock.now - 1000,
-      stepCount: 5,
-    }),
-    [emptyCardId]: subSummary(2, { parent: 'p1', role: 'Empty Worker', createdTime: f.clock.now - 500, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-  const emptyCard = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-empty"]');
-  emptyCard().click();
-  await flushAsync();
-  assert.equal(detail().querySelector('.ag-cs-subagent-detail-empty').textContent, '暂无可展示的执行步骤');
-});
-
-test('renderer pauses expiry while inspecting detail and Escape closes detail and restores expiry', async (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  const base = { p1: { status: 2, annotations: { title: 'Main Chat' } } };
-  f.setSummaries({
-    ...base,
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Paused Worker', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-  f.setSummaries({
-    ...base,
-    'sub-a': subSummary(1, { parent: 'p1', role: 'Paused Worker', createdTime: f.clock.now - 1000 }),
-  });
-  f.api.syncSubagentCards();
-  await flushAsync();
-
-  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  assert.ok(card());
-  card().click();
-  await flushAsync();
-  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
-  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
-
-  f.advance(20000);
-  await flushAsync();
-  assert.ok(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]'), 'inspected card must survive past linger');
-  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
-  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
-
-  f.env.document.dispatch('keydown', { key: 'Escape' });
-  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]'), null);
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.equal(f.env.document.listenerCount('keydown'), 0);
-});
-
-test('renderer runs a single final trajectory fetch on terminal transition and clears progressbar role outside checklist mode', async (t) => {
-  const f = createRendererFixture(t);
-  const checklistSteps = [
-    toolStep('update_steps', {
-      steps: [
-        { title: 'Read', status: 'done' },
-        { title: 'Patch', status: 'in_progress' },
-      ],
-    }),
-    toolStep('run_command', { toolSummary: 'Run tests' }, { status: 'CORTEX_STEP_STATUS_RUNNING' }),
-  ];
-  f.providers.set('with-checklist', { getState: () => ({ trajectorySlice: { stepsInSlice: checklistSteps } }) });
-  f.providers.set('plain', {
-    getState: () => ({
-      trajectorySlice: {
-        stepsInSlice: [toolStep('run_command', { toolSummary: 'Plain command' }, { status: 'CORTEX_STEP_STATUS_RUNNING' })],
-      },
-    }),
-  });
-  const resolveCalls = [];
-  const finalSteps = [
-    ...checklistSteps,
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000005000 },
-      plannerResponse: { response: 'Final reply retained' },
-    },
-  ];
-  f.runtime.resolveTrajectoryPayload = async (id) => {
-    resolveCalls.push(id);
-    if (id === 'plain') {
-      return {
-        response: {
-          trajectory: {
-            steps: [toolStep('run_command', { toolSummary: 'Plain command' }, { status: 'CORTEX_STEP_STATUS_DONE' })],
-          },
-        },
-      };
-    }
-    return { response: { trajectory: { steps: finalSteps } } };
-  };
-  const base = { p1: { status: 2, annotations: { title: 'Main Chat' } } };
-  f.setSummaries({
-    ...base,
-    'with-checklist': subSummary(2, { parent: 'p1', role: 'Checklist Worker', createdTime: f.clock.now - 2000, stepCount: 2 }),
-    plain: subSummary(2, { parent: 'p1', role: 'Plain Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-
-  const cardOf = (id) => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="' + id + '"]');
-  const checklistBar = cardOf('with-checklist').querySelector('.ag-cs-subagent-bar');
-  assert.equal(checklistBar.getAttribute('data-mode'), 'checklist');
-  assert.equal(checklistBar.getAttribute('role'), 'progressbar');
-  const plainBar = cardOf('plain').querySelector('.ag-cs-subagent-bar');
-  assert.equal(plainBar.classList.contains('is-indeterminate'), true);
-  assert.equal(plainBar.getAttribute('role'), null);
-
-  // Still within the 1.5s throttle window: terminal transition must force one final fetch.
-  f.setSummaries({
-    ...base,
-    'with-checklist': subSummary(1, { parent: 'p1', role: 'Checklist Worker', createdTime: f.clock.now - 2000, stepCount: 2 }),
-    plain: subSummary(1, { parent: 'p1', role: 'Plain Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-  await flushAsync();
-  assert.deepEqual([...resolveCalls].sort(), ['plain', 'with-checklist']);
-  assert.match(cardOf('with-checklist').querySelector('.ag-cs-subagent-steps').textContent, /3/);
-  assert.equal(cardOf('with-checklist').querySelector('.ag-cs-subagent-bar').getAttribute('role'), 'progressbar');
-
-  f.api.syncSubagentCards();
-  await flushAsync();
-  assert.equal(resolveCalls.length, 2, 'final fetch must be deduped to one call per card');
-
-  cardOf('with-checklist').click();
-  await flushAsync();
-  const detail = f.env.document.querySelector('.ag-cs-subagent-detail');
-  assert.ok(detail);
-  assert.equal(detail.querySelector('.ag-cs-subagent-detail-checklist').hidden, false);
-  assert.equal(detail.querySelector('.ag-cs-subagent-detail-bar-count').textContent, '1/2');
-  assert.match(detail.querySelector('.ag-cs-subagent-stream').textContent, /Final reply retained/);
-
-  const plainAfter = cardOf('plain').querySelector('.ag-cs-subagent-bar');
-  assert.equal(plainAfter.classList.contains('is-indeterminate') || plainAfter.classList.contains('is-done'), true);
-  assert.equal(plainAfter.getAttribute('role'), null);
-});
-
-test('renderer reuses detail stream DOM nodes across syncs when timeline is unchanged', async (t) => {
-  const f = createRendererFixture(t);
-  const steps = detailPanelSteps();
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: steps } }) });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Stable Worker', createdTime: f.clock.now - 1000, stepCount: steps.length }),
-  });
-  f.api.syncSubagentCards();
-
-  const card = () => f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  card().click();
-  await flushAsync();
-  const detail = () => f.env.document.querySelector('.ag-cs-subagent-detail');
-  const stream = detail().querySelector('.ag-cs-subagent-stream');
-  const firstBlock = stream.firstElementChild;
-  assert.ok(firstBlock);
-  firstBlock.__selectionMarker = 'keep';
-
-  f.api.syncSubagentCards();
-  f.api.syncSubagentCards();
-  assert.equal(detail().querySelector('.ag-cs-subagent-stream'), stream);
-  assert.equal(stream.firstElementChild, firstBlock);
-  assert.equal(stream.firstElementChild.__selectionMarker, 'keep');
-});
-
-test('teardownSubagentCards removes detail panel, keydown listener, and inspect state', async (t) => {
-  const f = createRendererFixture(t);
-  f.providers.set('sub-a', { getState: () => ({ trajectorySlice: { stepsInSlice: [] } }) });
-  f.runtime.resolveTrajectoryPayload = async () => ({ response: { trajectory: { steps: detailPanelSteps() } } });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    'sub-a': subSummary(2, { parent: 'p1', role: 'Cleanup Worker', createdTime: f.clock.now - 1000, stepCount: 1 }),
-  });
-  f.api.syncSubagentCards();
-  assert.equal(f.env.document.listenerCount('keydown'), 1);
-
-  const card = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="sub-a"]');
-  card.click();
-  await flushAsync();
-  assert.ok(f.env.document.querySelector('.ag-cs-subagent-detail'));
-  assert.equal(f.api.getSubagentCardsState().inspectedId, 'sub-a');
-  assert.equal(f.env.document.listenerCount('keydown'), 1);
-
-  f.api.teardownSubagentCards();
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-detail'), null);
-  assert.equal(f.env.document.querySelector('.ag-cs-subagent-dock'), null);
-  assert.equal(f.env.document.listenerCount('keydown'), 0);
-  assert.equal(f.env.window.listenerCount('resize'), 0);
-  assert.equal(f.timers.size, 0);
-  assert.deepEqual(f.api.getSubagentCardsState(), {
-    mounted: false,
-    collapsed: false,
-    count: 0,
-    runningCount: 0,
-    inspectedId: '',
-  });
-  f.env.document.dispatch('keydown', { key: 'Escape' });
-  assert.equal(f.api.getSubagentCardsState().inspectedId, '');
-});
-
-function groupedDetailSteps() {
-  return [
-    {
-      type: 'CORTEX_STEP_TYPE_USER_INPUT',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000000000 },
-      userInput: { userResponse: 'Group consecutive steps' },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000001000 },
-      plannerResponse: {
-        thinking: 'Inspecting first',
-        toolCalls: [
-          { id: 'call-1', name: 'read_file', argumentsJson: JSON.stringify({ Path: '/repo/src/a.js' }) },
-          { id: 'call-2', name: 'run_command', argumentsJson: JSON.stringify({ CommandLine: 'npm test' }) },
-        ],
-      },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_VIEW_FILE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: {
-        createdAt: 1700000002000,
-        toolCall: { id: 'call-1', name: 'read_file', argumentsJson: JSON.stringify({ Path: '/repo/src/a.js' }) },
-      },
-      viewFile: { absolutePathUri: 'file:///repo/src/a.js', content: 'export const a = 1;' },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_RUN_COMMAND',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: {
-        createdAt: 1700000003000,
-        toolCall: { id: 'call-2', name: 'run_command', argumentsJson: JSON.stringify({ CommandLine: 'npm test' }) },
-      },
-      runCommand: { commandLine: 'npm test', combinedOutput: 'ok', exitCode: 0 },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000004000 },
-      plannerResponse: { response: 'First answer' },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000005000 },
-      plannerResponse: {
-        thinking: 'Second thought',
-        toolCalls: [{ id: 'call-3', name: 'grep_search', argumentsJson: JSON.stringify({ Query: 'widget' }) }],
-      },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_GREP_SEARCH',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: {
-        createdAt: 1700000006000,
-        toolCall: { id: 'call-3', name: 'grep_search', argumentsJson: JSON.stringify({ Query: 'widget' }) },
-      },
-      grepSearch: { results: [] },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000007000 },
-      plannerResponse: { response: 'Second answer' },
-    },
-  ];
-}
-
-async function openDetailWithSteps(f, steps, id = 'sub-a') {
-  f.providers.set(id, { getState: () => ({ trajectorySlice: { stepsInSlice: steps } }) });
-  f.runtime.resolveTrajectoryPayload = async () => ({ response: { trajectory: { steps } } });
-  f.setSummaries({
-    p1: { status: 2, annotations: { title: 'Main Chat' } },
-    [id]: subSummary(2, { parent: 'p1', role: 'Worker', createdTime: f.clock.now - 1000, stepCount: steps.length }),
-  });
-  f.api.syncSubagentCards();
-  const card = f.env.document.querySelector('.ag-cs-subagent-card[data-subagent-id="' + id + '"]');
-  assert.ok(card);
-  card.click();
-  await flushAsync();
-  const detail = f.env.document.querySelector('.ag-cs-subagent-detail');
-  assert.ok(detail);
-  return detail;
-}
-
-test('renderer groups consecutive thinking and tool steps into collapsible cards split by responses', async (t) => {
-  const f = createRendererFixture(t);
-  const detail = await openDetailWithSteps(f, groupedDetailSteps());
-  const stream = detail.querySelector('.ag-cs-subagent-stream');
-
-  const blocks = stream.children.map((el) => el.className.split(/\s+/)[0]);
-  assert.deepEqual(blocks, [
-    'ag-cs-subagent-task',
-    'ag-cs-subagent-group',
-    'ag-cs-subagent-response',
-    'ag-cs-subagent-group',
-    'ag-cs-subagent-response',
-  ]);
-
-  const groups = stream.querySelectorAll('.ag-cs-subagent-group');
-  assert.equal(groups.length, 2);
-  assert.ok(groups[0].querySelector('.ag-cs-subagent-group-head'));
-  assert.ok(groups[0].querySelector('.ag-cs-subagent-group-card'));
-  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 2 步工具 · 1 次思考');
-  assert.equal(groups[1].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 1 步工具 · 1 次思考');
-  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-head').getAttribute('aria-expanded'), 'true');
-
-  const firstGroup = groups[0];
-  const thinkHeads = firstGroup.querySelectorAll('.ag-cs-subagent-think-head');
-  assert.equal(thinkHeads.length, 1);
-  assert.equal(thinkHeads[0].getAttribute('data-icon'), 'thought');
-  const stepHeads = firstGroup.querySelectorAll('.ag-cs-subagent-step-head');
-  assert.equal(stepHeads.length, 2);
-  assert.equal(stepHeads[0].getAttribute('data-icon'), 'file');
-  assert.equal(stepHeads[1].getAttribute('data-icon'), 'terminal');
-  const firstStep = firstGroup.querySelector('.ag-cs-subagent-step');
-  assert.equal(firstStep.getAttribute('data-status'), 'done');
-  assert.equal(firstStep.querySelector('.ag-cs-subagent-step-mark').textContent, '');
-  assert.equal(groups[1].querySelector('.ag-cs-subagent-step-head').getAttribute('data-icon'), 'search');
-
-  firstGroup.querySelector('.ag-cs-subagent-group-head').click();
-  const afterCollapse = detail.querySelectorAll('.ag-cs-subagent-group');
-  assert.equal(afterCollapse.length, 2);
-  assert.equal(afterCollapse[0].classList.contains('is-collapsed'), true);
-  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-head').getAttribute('aria-expanded'), 'false');
-  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-card'), null);
-  assert.equal(afterCollapse[0].querySelectorAll('.ag-cs-subagent-think').length, 0);
-  assert.equal(afterCollapse[0].querySelector('.ag-cs-subagent-group-summary').textContent, '已执行 · 2 步工具 · 1 次思考');
-  assert.ok(afterCollapse[1].querySelector('.ag-cs-subagent-group-card'));
-
-  afterCollapse[0].querySelector('.ag-cs-subagent-group-head').click();
-  const afterExpand = detail.querySelectorAll('.ag-cs-subagent-group');
-  assert.equal(afterExpand[0].classList.contains('is-collapsed'), false);
-  assert.ok(afterExpand[0].querySelector('.ag-cs-subagent-group-card'));
-  assert.equal(afterExpand[0].querySelectorAll('.ag-cs-subagent-step').length, 2);
-
-  const taskHead = detail.querySelector('.ag-cs-subagent-task-head');
-  assert.equal(taskHead.getAttribute('data-icon'), 'task');
-  assert.equal(detail.querySelector('.ag-cs-subagent-task-preview').textContent, 'Group consecutive steps');
-});
-
-test('renderer group summary reports running state, omits zero counts, and adapts to English copy', async (t) => {
-  const f = createRendererFixture(t, { language: 'en' });
-  const steps = [
-    {
-      type: 'CORTEX_STEP_TYPE_USER_INPUT',
-      status: 'CORTEX_STEP_STATUS_DONE',
-      metadata: { createdAt: 1700000000000 },
-      userInput: { userResponse: 'Think only' },
-    },
-    {
-      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
-      status: 'CORTEX_STEP_STATUS_GENERATING',
-      metadata: { createdAt: 1700000001000 },
-      plannerResponse: { thinking: 'Still reasoning' },
-    },
-  ];
-  const detail = await openDetailWithSteps(f, steps);
-  const groups = detail.querySelectorAll('.ag-cs-subagent-group');
-  assert.equal(groups.length, 1);
-  assert.equal(groups[0].querySelector('.ag-cs-subagent-group-summary').textContent, 'Running · 1 thought');
-  assert.equal(groups[0].querySelector('.ag-cs-subagent-think').classList.contains('is-active'), true);
-  const head = groups[0].querySelector('.ag-cs-subagent-group-head');
-  head.click();
-  assert.equal(detail.querySelectorAll('.ag-cs-subagent-group')[0].querySelector('.ag-cs-subagent-group-card'), null);
 });

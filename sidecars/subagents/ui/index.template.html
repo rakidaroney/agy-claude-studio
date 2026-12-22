@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN" data-initial-palette="host">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>子代理</title>
+  <meta name="color-scheme" content="dark light" />
+  <script id="subagents-first-paint">
+    (() => {
+      const root = document.documentElement;
+      const initial = root.getAttribute('data-initial-palette') || 'host';
+      let theme = '';
+      try { theme = sessionStorage.getItem('agCsStudioHostScheme') || ''; } catch {}
+      if (theme !== 'dark' && theme !== 'light') {
+        theme = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches
+          ? 'dark'
+          : 'light';
+      }
+      try { sessionStorage.setItem('agCsStudioHostScheme', theme); } catch {}
+      if (initial !== 'host') {
+        const follow = root.getAttribute('data-initial-follow-system') === '1';
+        const base = initial.replace(/-dark$/, '');
+        const palette = follow ? base + (theme === 'dark' ? '-dark' : '-light') : initial;
+        root.setAttribute('data-palette', palette);
+      }
+      root.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <style>
+    /* __SUBAGENTS_STYLES__ */
+  </style>
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <div class="subagents-shell" id="subagents-app" data-lang="zh-CN">
+    <header class="sa-header">
+      <div class="sa-head-left">
+        <span class="sa-pulse" id="sa-pulse" aria-hidden="true"></span>
+        <h1 class="sa-title" id="sa-title">子代理</h1>
+        <span class="sa-count" id="sa-count"></span>
+      </div>
+      <div class="sa-head-right">
+        <div class="sa-filters" id="sa-filters" role="tablist"></div>
+        <button type="button" class="sa-refresh" id="sa-refresh" aria-label="刷新" title="刷新">
+          <span class="sa-refresh-ico" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
+    <main class="sa-main" id="sa-main" data-view="list">
+      <section class="sa-list-pane" id="sa-list-pane">
+        <div class="sa-list" id="sa-list"></div>
+        <div class="sa-empty" id="sa-empty" hidden></div>
+      </section>
+      <section class="sa-detail-pane" id="sa-detail-pane">
+        <div class="sa-detail-head" id="sa-detail-head"></div>
+        <div class="sa-detail-checklist" id="sa-detail-checklist" hidden></div>
+        <div class="sa-stream" id="sa-stream"></div>
+        <button type="button" class="sa-jump" id="sa-jump" hidden></button>
+      </section>
+    </main>
+  </div>
+  <script>
+    /* __SUBAGENTS_CORE__ */
+  </script>
+  <script>
+    /* __SUBAGENTS_SCRIPTS__ */
+  </script>
+</body>
+</html>

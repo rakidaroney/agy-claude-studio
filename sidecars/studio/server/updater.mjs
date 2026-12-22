@@ -1289,7 +1289,8 @@ function isManifestListedPartPath(relPath) {
   const lower = normalizeUpdateRelPath(relPath).toLowerCase();
   return (
     /^src\/(?:runtime\/[^/]+\.js|styles\/[^/]+\.css)$/.test(lower) ||
-    lower.startsWith('sidecars/studio/ui/')
+    lower.startsWith('sidecars/studio/ui/') ||
+    lower.startsWith('sidecars/subagents/')
   );
 }
 
@@ -1305,6 +1306,7 @@ function requiresBackendRestart(file) {
   if (/^src\/(?:runtime\/[^/]+\.js|styles\/[^/]+\.css)$/.test(lower)) return false;
   if (lower.startsWith('sidecars/studio/ui/')) return false;
   if (lower.startsWith('sidecars/studio/server/')) return true;
+  if (lower.startsWith('sidecars/subagents/')) return true;
   if (NON_BACKEND_EXEMPT_EXACT.has(lower)) return false;
   if (/^(?:locales|skills|docs|\.github)\//i.test(norm)) return false;
   if (/^(?:readme|changelog|license)(?:\.[^/]+)?$/i.test(norm)) return false;

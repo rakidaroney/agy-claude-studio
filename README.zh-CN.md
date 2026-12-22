@@ -153,7 +153,7 @@ curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | 右下角双窗口配额/上下文圆环与宿主原生圆环互补策略 |
 | `thoughtTranslate` | `true` | 可展开的思考摘要按需翻译，默认点击触发 |
 | `quotaAutoRetry` | `true` | 配额耗尽自动退避重试与统一限额卡片 |
-| `subagentCards` | `true` | 拉起子代理时在主界面右侧显示进度浮卡，标注所属会话并在完成后自动收起 |
+| `subagentCards` | `true` | 拉起子代理时自动在右侧辅助面板打开「子代理」标签页，跨会话查看进度、思考过程与执行步骤 |
 
 如果看不到可展开的思考摘要，可在 Antigravity 的**设置 → 外观 → 对话**中选择**详细**（Detailed）。使用本地模型时，在 Studio 的思考翻译设置中选择「OpenAI 兼容」，填入端点和模型名称；服务不需要认证时，API Key 留空即可。
 

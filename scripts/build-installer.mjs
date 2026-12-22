@@ -49,6 +49,7 @@ const PLUGIN_SRC_FILES = [
 const PLUGIN_RUNTIME_SUBDIRS = [
   'plugin',
   'sidecars/studio',
+  'sidecars/subagents',
   'skills',
 ];
 

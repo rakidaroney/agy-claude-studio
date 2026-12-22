@@ -36,7 +36,7 @@ flowchart TD
     subgraph RuntimeAssets["渲染层源码"]
         Cores["src/*-core.js (纯逻辑模块)"]
         RT["src/runtime/*.js (18 个功能域) + src/ui-runtime.js"]
-        CSS["src/style.css + src/styles/*.css (15 个样式域)"]
+        CSS["src/style.css + src/styles/*.css (14 个样式域)"]
     end
 
     subgraph Studio["Studio Sidecar 控制室 (sidecars/studio/)"]
@@ -45,6 +45,13 @@ flowchart TD
         Bundle["server/html-bundle.mjs (单响应 HTML 拼装)"]
         UI["ui/index.template.html + styles/*.css + scripts/*.js"]
         Fallback["index.html (旧进程重启过渡静态页)"]
+    end
+
+    subgraph Subagents["子代理 Sidecar (sidecars/subagents/)"]
+        SubMain["main.mjs (右侧辅助面板路由)"]
+        SubApi["server/subagents-api.mjs (跨会话列表与执行过程)"]
+        SubBundle["server/html-bundle.mjs (单响应 HTML 拼装)"]
+        SubUI["ui/index.template.html + subagents.css + subagents.js"]
     end
 
     subgraph Extra["外围能力"]
@@ -72,6 +79,12 @@ flowchart TD
     Bundle -- "单响应 HTML + POST API" --> SidecarSlot
     Server -- "cdp-bridge 热刷新" --> CDP
     Fallback -. "升级后、重启前旧进程兜底" .-> SidecarSlot
+
+    SubMain --> SubApi
+    SubMain --> SubBundle
+    SubUI --> SubBundle
+    SubBundle -- "单响应 HTML + POST API" --> SidecarSlot
+    Renderer -- "主题/会话/活动桥接，新子代理自动拉起标签页" --> SidecarSlot
 
     Renderer -- "对话行菜单、当前窗口与已验证 iframe" --> SidecarSlot
     SidecarSlot -- "SDK 认证 POST /api/smart-rename/run" --> Rename
@@ -121,7 +134,7 @@ flowchart TD
 - 渲染层 JS 清单：`src/cdp.js` → `RUNTIME_PARTS`
 - 渲染层 CSS 清单：`src/cdp.js` → `STYLE_PARTS`
 - Studio 模板与前端清单：`sidecars/studio/server/html-bundle.mjs` → `STUDIO_TEMPLATE_PATH`、`STUDIO_STYLE_PARTS`、`STUDIO_SCRIPT_PARTS`
-- 构建与热同步白名单：`scripts/build-installer.mjs`（自动复用 `RUNTIME_PARTS`、`STYLE_PARTS` 并递归收集 `sidecars/studio/`）
+- 构建与热同步白名单：`scripts/build-installer.mjs`（自动复用 `RUNTIME_PARTS`、`STYLE_PARTS` 并递归收集 `sidecars/studio/` 与 `sidecars/subagents/`）
 - 维护者离线词条检查：`scripts/extract-ui-strings.mjs --bundle <本地包.js>` 只读扫描明确指定的 React JS 包，与简体中文词库及现有匹配规则比较；不执行包代码、不联网，输出待人工核对的 JSON 或 Markdown。它不是安装包运行时资源。
 
 ---
@@ -142,7 +155,7 @@ flowchart TD
 | 5 语种全局汉化 / 翻译保护 | `runtime/page-translation.js`, `i18n-core.js`, `i18n-locales.js`, `i18n-sync.js` | — | `sync-apis.mjs` | `ui/scripts/localization.js` |
 | 思考链 AI 翻译 | `runtime/thought-translation.js`, `ai-translate-core.js` | `styles/thought-translation.css` | `integrations.mjs` | `ui/styles/translation.css`, `ui/scripts/translation.js` |
 | 额度感知与自动重试 / 流式步骤 / 对话分叉 | `runtime/quota-retry.js`, `quota-retry-core.js`, `runtime/stream-steps.js`, `stream-steps-core.js`, `fork-core.js` | `styles/quota.css`, `styles/stream-steps-and-fork.css` | `live-tasks.mjs` | `ui/styles/activity.css`, `ui/scripts/live-tasks.js` |
-| 子代理浮卡 | `runtime/subagent-cards.js`, `subagent-cards-core.js` | `styles/subagent-cards.css` | — | — |
+| 子代理辅助面板 | `runtime/subagent-cards.js`, `subagent-cards-core.js`, `runtime/dock.js` | — | — | `sidecars/subagents/main.mjs`, `sidecars/subagents/server/subagents-api.mjs` |
 | 文件、图片、插件及文件树右键菜单 / 本地脚本输出 / 手机推送 | `runtime/chat-actions.js`, `runtime/script-output.js`, `scripts-core.js`, `notify-core.js` | `styles/chat-tools.css` | `file-menu.mjs`, `integrations.mjs`, `cdp-bridge.mjs` | `ui/styles/tasks-and-scripts.css`, `ui/scripts/scripts.js`, `ui/scripts/notifications.js` |
 | Studio 设置表单 / 在线自更新 / 宿主重拉 | `cdp.js`, `watcher-core.js`, `lifecycle.js` | — | `updater.mjs`, `upgrade-state.mjs`, `host-services.mjs`, `html-bundle.mjs`, `shared.mjs` | `ui/styles/settings-controls.css`, `ui/styles/settings-layout.css`, `ui/styles/responsive.css`, `ui/scripts/settings-state.js`, `ui/scripts/settings-form.js`, `ui/scripts/actions.js`, `ui/scripts/update-and-chrome.js` |
 
@@ -177,7 +190,7 @@ flowchart TD
 - `src/quota-retry-core.js` — 额度池状态读取与自动重试退避状态机。
 - `src/stream-steps-core.js` — 流式工具步骤折叠、摘要提取与归类。
 - `src/fork-core.js` — 对话分叉提示与跳转数据构造。
-- `src/subagent-cards-core.js` — 子代理浮卡摘要归一化、步骤进度与检查清单提取、卡片生命周期与排序纯逻辑。
+- `src/subagent-cards-core.js` — 子代理摘要归一化、步骤进度与执行时间线提取、检查清单解析、生命周期与排序纯逻辑。
 - `src/notify-core.js` — Stop Hook 手机推送多通道分发与配置校验。
 - `src/smart-rename-core.js` — Node 端私有设置、内部会话身份、宿主步骤摘要、实质轮次判定、标题提示词与清洗。
 - `src/scripts-core.js` — 本地脚本工具箱清单读写、参数校验与执行封装。
@@ -203,7 +216,7 @@ flowchart TD
 - `src/runtime/stream-steps.js` — 流式步骤折叠条与汇总；只读 Fiber 获取工具分组计数，以 CSS 伪元素展示。时间线启用时可暂时禁用相邻且等效的匿名会话样式表，不移动宿主节点，停用时恢复。
 - `src/runtime/chat-actions.js` — 对话本地文件链接右键菜单、灯箱交互、会话 AI 重命名菜单与插件节点边界。
 - `src/runtime/script-output.js` — 本地脚本执行结果在对话区的浮层/卡片展示。
-- `src/runtime/subagent-cards.js` — 右侧子代理浮卡 Dock：汇总子代理摘要、拉取运行进度、钉住/关闭/收起，并避让右侧面板与次级会话视图。
+- `src/runtime/subagent-cards.js` — 子代理辅助面板协调器：监听宿主 Redux 子代理摘要并追踪生命周期，新拉起运行中子代理时通过 `openSubagentsPane()` 自动打开右侧原生「子代理」标签页；校验 iframe 来源后双向同步主题、前台会话、活动计数与 `ag-cs:focus-subagent` 聚焦，并提供侧栏会话行 `focusConversation()` 跳转。
 - `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 18 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
 
 ### 3.4 渲染层样式表 (`src/style.css` + `src/styles/*.css`)
@@ -225,7 +238,6 @@ flowchart TD
 - `src/styles/thought-translation.css` — 思考链翻译控件与译文区块样式。
 - `src/styles/quota.css` — 额度卡片与重试提示样式。
 - `src/styles/stream-steps-and-fork.css` — 流式步骤折叠与对话分叉控件样式。
-- `src/styles/subagent-cards.css` — 子代理浮卡 Dock 与进度卡片样式。
 
 ### 3.5 Sidecar 控制室后端 (`sidecars/studio/main.mjs` + `sidecars/studio/server/*.mjs`)
 
@@ -277,7 +289,17 @@ flowchart TD
   - `sidecars/studio/ui/scripts/inspector.js` — 对话上下文与工作区文件检查器交互。
   - `sidecars/studio/ui/scripts/dock-width.js` — Dock 仅在绑定后测量独立的静态本地化骨架，并通过严格校验父窗口和来源的消息通道上报 CSS 像素宽度；原生窄栏仍使用 CSS 回退。
 
-### 3.7 测试夹具与卫生门禁 (`test/`)
+### 3.7 子代理辅助面板 Sidecar (`sidecars/subagents/`)
+
+- `sidecars/subagents/sidecar.json` — 右侧辅助面板 Sidecar 清单与入口声明（`entrypoint: SIDECAR_UI_ENTRYPOINT_AUX_PANE`）。
+- `sidecars/subagents/main.mjs` — 独立子进程入口，注册单响应页面与子代理 API 路由，复用共享宿主探测与生命周期守护。
+- `sidecars/subagents/server/subagents-api.mjs` — 跨会话子代理列表、执行过程时间线与父会话 `focusConversation` CDP 跳转 API。
+- `sidecars/subagents/server/html-bundle.mjs` — 子代理面板 `STUDIO` 式模板、样式、核心与脚本清单及白名单配色渲染。
+- `sidecars/subagents/ui/index.template.html` — 子代理面板单页 HTML 骨架模板。
+- `sidecars/subagents/ui/subagents.css` — 子代理面板样式（扁平极简、无宽范围 `:has()`）。
+- `sidecars/subagents/ui/subagents.js` — 子代理面板前端：跨会话卡片列表、执行过程详情、主题/会话/活动消息响应与父会话跳转。
+
+### 3.8 测试夹具与卫生门禁 (`test/`)
 
 - `test/helpers/mock-dom.mjs` — 轻量 DOM / 样式 / 窗口夹具，供渲染层单测复用。
 - `test/helpers/studio-server-source.mjs` — 读取合并后的 Sidecar 服务端源码供静态契约断言使用。

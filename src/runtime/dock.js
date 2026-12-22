@@ -16,6 +16,13 @@
       sidecarId: 'agy-claude-studio/studio',
       labelRe: /^Claude Studio$/i,
     },
+    subagents: {
+      sidecarTarget: 'agy-claude-studio/subagents/',
+      sidecarFallback: 'agy-claude-studio/subagents',
+      tabId: 'sidecar__agy-claude-studio/subagents__/',
+      sidecarId: 'agy-claude-studio/subagents',
+      labelRe: /^(?:子代理|Subagents?)$/i,
+    },
   };
   let lastPinnedPaneConvoKey = null;
   let lastPinnedPaneTarget = 'off';
@@ -168,6 +175,10 @@
       return { ok: true, status: 'already_docked' };
     }
     return openRightSidecarPane('studio', opts);
+  }
+
+  function openSubagentsPane(opts = {}) {
+    return openRightSidecarPane('subagents', opts);
   }
 
   function syncPinRightPane(convoKey) {
@@ -3220,7 +3231,7 @@
   }
 
   return {
-    openRightSidecarPane, openStudioPane, getStudioCommandFrame, syncPinRightPane, pinnedDock,
+    openRightSidecarPane, openStudioPane, openSubagentsPane, getStudioCommandFrame, syncPinRightPane, pinnedDock,
     detachAllThemeSyncIframes, detachAllConvoSyncIframes, teardownPinnedStudioDock,
     syncAllStudioIframesHostTheme, syncAllStudioIframesHostFocus, notifyStudioIframesActivityHint, syncStudioActivityDomHint, ensureHostThemeBodyObserved, ensureHostThemeObserver,
     teardownHostThemeObserver, onWindowHostThemeMessage, invalidateHostSidecarPluginsCache,

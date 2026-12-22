@@ -546,7 +546,7 @@
     refreshOpenPeriodicSelector, isModelButtonLocked, openPeriodicSelector,
     syncOrchestratorMenuIcons, clearOrchMenuIcons, clearAllOrchTriggers,
     teardownSmoothCarets, queueSmoothCaret, cleanupUsageMonitorFooterSplit,
-    openRightSidecarPane, openStudioPane, pinnedDock, detachAllThemeSyncIframes,
+    openRightSidecarPane, openStudioPane, openSubagentsPane, pinnedDock, detachAllThemeSyncIframes,
     detachAllConvoSyncIframes, teardownPinnedStudioDock, syncAllStudioIframesHostFocus,
     ensureHostThemeObserver,
     teardownHostThemeObserver, onWindowHostThemeMessage, invalidateHostSidecarPluginsCache,
@@ -566,7 +566,7 @@
     clearFileLinkToast, closeFileLinkMenu, onDocContextMenu,
     isOwnPluginNode, syncForkedSidebarRows, teardownConversationFork,
     syncConversationForkButtons, syncSmartRenameMenu, teardownSmartRename, closeScriptOutputCard, showScriptOutputInChat,
-    syncSubagentCards, positionSubagentDock, teardownSubagentCards, getSubagentCardsState,
+    syncSubagentCards, positionSubagentDock, teardownSubagentCards, getSubagentCardsState, focusConversation,
   } = runtime;
 
   function ensureSettingsSection() {
@@ -2031,6 +2031,12 @@
     openRightSidecarPane(target, opts) {
       return openRightSidecarPane(target, opts);
     },
+    openSubagentsPane(opts) {
+      return openSubagentsPane(opts);
+    },
+    focusConversation(conversationId, parentTitle) {
+      return focusConversation(conversationId, parentTitle);
+    },
     setPinnedDockCollapsed(next) {
       setPinnedDockCollapsed(next);
     },
@@ -2083,7 +2089,7 @@
         quotaSource: runtime.quotaCacheSource,
         quotaUpdatedAt: runtime.quotaCacheUpdatedAt,
         quotaManualCooldownMs: getQuotaManualCooldown().remainingMs,
-        hasSubagentCards: Boolean(subagentCards.mounted),
+        hasSubagentCards: Boolean(subagentCards.enabled && subagentCards.count > 0),
         subagentCardCount: subagentCards.count,
       };
     },

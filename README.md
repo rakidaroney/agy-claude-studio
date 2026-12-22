@@ -152,7 +152,7 @@ In Antigravity chat, type `@Claude Studio` (`@[plugin:agy-claude-studio]`) and d
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | Bottom-right 5h/7d quota or context ring and native context ring pairing |
 | `thoughtTranslate` | `true` | On-demand translation of expandable thought summaries |
 | `quotaAutoRetry` | `true` | Automatic backoff retry and unified quota cards on model quota exhaustion |
-| `subagentCards` | `true` | Right-side subagent progress cards labeled with their parent chat, auto-collapsing when finished |
+| `subagentCards` | `true` | Auto-open the Subagent tab in the right auxiliary pane when subagents start, showing progress, reasoning, and execution steps across chats |
 
 If you don’t see expandable thought summaries, choose **Detailed** in Antigravity’s **Settings → Appearance → Conversation**. To use a local model, choose **OpenAI-compatible** in Studio’s thought translation settings and enter the endpoint and model name. Leave the key blank if your service doesn’t require one.
 

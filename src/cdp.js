@@ -1914,7 +1914,6 @@ const STYLE_PARTS = [
   'styles/thought-translation.css',
   'styles/quota.css',
   'styles/stream-steps-and-fork.css',
-  'styles/subagent-cards.css',
 ];
 
 function readCss() {
