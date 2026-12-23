@@ -20,7 +20,7 @@
 </p>
 
 > [!NOTE]
-> This repository ([`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)) is a fork of [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio), branched from commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8) (`v2.7.1`, 2026-12-19, `release: merge dev for v2.7.1`) and developed independently with plans to keep merging upstream updates.
+> This repository ([`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)) is a fork of [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio), branched from commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8) (`v2.7.1`, 2026-12-19, `release: merge dev for v2.7.1`) and developed independently with plans to keep merging upstream updates. `main` stays a clean upstream mirror, while `custom-main` is our main custom development branch.
 > `Claude Studio` (`agy-claude-studio`) evolved from [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) `v2.1.0`. It injects non-invasively in memory via Antigravity's built-in **Chrome DevTools Protocol (CDP)** — never patching host binaries, adding no extra prompt context, and allowing every tweak to be toggled off to restore the stock UI anytime.
 
 <p align="center">
@@ -178,7 +178,32 @@ npm run watch            # Hot-reloading watcher for local development
 npm run build:installer  # Build the Windows single-file installer
 ```
 
-Contributions are welcome — please base and target pull requests against `dev`. See [Contributing](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+### Fork Branch & Upstream Sync Workflow
+
+**Branch model**
+
+- `main`: Upstream mirror branch. Sync it only via GitHub's **`Sync fork` → `Update branch`** against `eosglyph/agy-claude-studio:main`. Never commit fork changes directly to `main`, so every sync stays a conflict-free fast-forward.
+- `custom-main`: Our main custom development branch (the de facto trunk for day-to-day work, local symlink debugging, and continuous upstream merges). Larger changes can branch off `custom-main` into short-lived feature branches and merge back when done.
+
+**Merging upstream updates**
+
+```bash
+# 1. On GitHub, click Sync fork -> Update branch on main
+# 2. Sync main locally and merge into custom-main
+git checkout main && git pull origin main
+git checkout custom-main
+git merge main
+# 3. Resolve any conflicts, then run gates and full tests before pushing
+npm run test:gates && npm test
+git push origin custom-main
+```
+
+**Conflict resolution principles**
+
+- Repository URLs and update sources (`README*`, `install.sh`, `plugin.json`, `updater.mjs`, `cdp.js`, `i18n-sync.js`): keep `rakidaroney/agy-claude-studio`; version numbers (`package.json`, `plugin.json`, `src/cdp.js`) follow upstream and stay in sync across all three files.
+- Shared wiring and architecture manifests (`src/runtime/dock.js`, `src/ui-runtime.js`, `scripts/build-installer.mjs`, `sidecars/studio/ui/scripts/localization.js`, `docs/ARCHITECTURE.md`): keep increments from both sides.
+- Independent fork modules (`sidecars/subagents/`): usually conflict-free; after merging, just verify upstream did not change the export signatures of `sidecars/studio/server/host-services.mjs` or `shared.mjs`.
+- If a merge touches `sidecars/` or `plugin/mcp-host.js`, restart Antigravity once for the changes to take effect.
 
 ## Credits & License
 

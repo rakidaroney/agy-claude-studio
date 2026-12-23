@@ -20,7 +20,7 @@
 </p>
 
 > [!NOTE]
-> 本仓库（[`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)）是 [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio) 的二开分支，从 commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8)（`v2.7.1`，2026-12-19，`release: merge dev for v2.7.1`）开始独立开发，并计划持续跟进合并上游更新。
+> 本仓库（[`rakidaroney/agy-claude-studio`](https://github.com/rakidaroney/agy-claude-studio)）是 [eosglyph/agy-claude-studio](https://github.com/eosglyph/agy-claude-studio) 的二开分支，从 commit [`c667a99`](https://github.com/eosglyph/agy-claude-studio/commit/c667a99dad60ec16d84d1e1f94f5ac61056688f8)（`v2.7.1`，2026-12-19，`release: merge dev for v2.7.1`）开始独立开发，并计划持续跟进合并上游更新。`main` 保持为干净的上游镜像分支，`custom-main` 是本仓库的二开主分支。
 > `Claude Studio`（`agy-claude-studio`）基于 [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) `v2.1.0` 独立演进，通过 Antigravity 内置 **Chrome DevTools Protocol (CDP)** 在内存中无损动态注入——**不修改宿主安装文件、不向模型发送额外上下文**，所有功能均可单独关闭，随时一键还原原生界面。
 
 <p align="center">
@@ -179,7 +179,32 @@ npm run watch            # 本地热重载守护（修改代码/配置自动生�
 npm run build:installer  # 构建 Windows 单文件安装器
 ```
 
-欢迎参与贡献！提交 PR 请基于并提向 `dev` 分支，规范见 [贡献指南](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)。
+### 二开分支与上游同步规范
+
+**分支约定**
+
+- `main`：上游镜像分支，仅通过 GitHub 页面的 **`Sync fork` → `Update branch`** 同步 `eosglyph/agy-claude-studio:main`，**不直接提交二开代码**，确保每次同步都是零冲突快进。
+- `custom-main`：本仓库二开主分支（类似主干，用于日常开发、本地软链接调试与持续合并上游更新）；较大需求可从 `custom-main` 切出短期特性分支，完成后合回 `custom-main`。
+
+**上游更新合并流程**
+
+```bash
+# 1. 先在 GitHub 网页的 main 分支点击 Sync fork -> Update branch
+# 2. 本地同步 main 并合并进 custom-main
+git checkout main && git pull origin main
+git checkout custom-main
+git merge main
+# 3. 如有冲突解决并提交后，运行门禁与全量测试再推送
+npm run test:gates && npm test
+git push origin custom-main
+```
+
+**常见冲突保留原则**
+
+- 仓库地址与更新源（`README*`、`install.sh`、`plugin.json`、`updater.mjs`、`cdp.js`、`i18n-sync.js`）：保留 `rakidaroney/agy-claude-studio`；版本号（`package.json`、`plugin.json`、`src/cdp.js`）跟随上游保持三处一致。
+- 公共接线与架构清单（`src/runtime/dock.js`、`src/ui-runtime.js`、`scripts/build-installer.mjs`、`sidecars/studio/ui/scripts/localization.js`、`docs/ARCHITECTURE.md`）：两边增量均保留。
+- 独立二开目录（`sidecars/subagents/`）：一般无冲突；合并后确认上游未改动 `sidecars/studio/server/host-services.mjs` 或 `shared.mjs` 的导出签名即可。
+- 若合并涉及 `sidecars/` 或 `plugin/mcp-host.js`，重启一次 Antigravity 生效。
 
 ## 致谢与许可证
 
