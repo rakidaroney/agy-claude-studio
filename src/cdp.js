@@ -153,7 +153,6 @@ const DEFAULT_CONFIG = {
   composerRestyle: true,
   stepTimelineStyle: 'card',
   workedForSummary: true,
-  mascot: 'crab',
   workingDots: true,
   logoInk: 'accent',
   pinRightPane: 'studio',
@@ -228,7 +227,6 @@ const CONFIG_VALIDATORS = {
   composerRestyle: 'boolean',
   stepTimelineStyle: ['guide', 'card', 'off'],
   workedForSummary: 'boolean',
-  mascot: ['crab', 'off'],
   workingDots: 'boolean',
   logoInk: ['accent', 'foreground', 'host'],
   pinRightPane: ['off', 'studio'],
@@ -379,7 +377,7 @@ function isAllFeaturesDisabled(cfg) {
   // usageStatsEnabled, compact preset/text and pinned IDs) have no independent renderer lifecycle when their parent
   // toggle is off. Schema/launcher/channel/polling settings alone likewise need no renderer hooks.
   return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
-    cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
+    cfg.stepTimelineStyle === 'off' && cfg.logoInk === 'host' &&
     cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
     cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
     cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
@@ -1926,8 +1924,6 @@ const RUNTIME_PARTS = [
   'sidecar-core.js',
   'usage-core.js',
   'ripple-core.js',
-  'mascot-core.js',
-  'crab-assets.js',
   'corner-dots-core.js',
   'effort-core.js',
   'periodic-core.js',
@@ -2423,8 +2419,6 @@ const REMOVE_EXPRESSION = `(() => {
   delete window.__agCsI18n;
   delete globalThis.__agCsRuntimeParts;
   delete globalThis.__agCsUiMain;
-  delete globalThis.__agCsCrabAssets;
-  delete globalThis.__agCsMascotCore;
   delete globalThis.__agCsCornerDotsCore;
   delete globalThis.__agCsRippleCore;
   delete globalThis.__agCsUsageCore;

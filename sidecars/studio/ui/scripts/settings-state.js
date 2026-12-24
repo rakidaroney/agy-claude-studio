@@ -141,7 +141,7 @@
         id: 'motion',
         iconKey: 'motion',
         titleKey: 'grpMotion',
-        keys: ['mascot', 'smoothCaret', 'homeRipple', 'geminiLoader'],
+        keys: ['smoothCaret', 'homeRipple', 'geminiLoader'],
       },
       {
         id: 'efficiency',
@@ -193,7 +193,6 @@
       'logoInk',
       'effortSliderStyle',
       'effortAccent',
-      'mascot',
       'smoothCaret',
       'compactChatLayout',
       'compactPreset',

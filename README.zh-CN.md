@@ -85,7 +85,7 @@ flowchart LR
 | 配额与上下文 | 5h / 7d 双窗口同心圆环与互补双环指示器、被动读取本地配额缓存、额度耗尽后自动退避重试与统一限额卡片 |
 | 本地化与翻译 | 5 语种全局界面汉化（`zh-CN` / `en` 内置，`zh-TW` / `yue` / `ja` 按需校验下载）、思考摘要三态翻译（Google AI Studio 或自定义 OpenAI 兼容端点）、插件市场与技能页按需翻译胶囊 |
 | 工具与推送 | 本地 Node / Python / Shell 脚本工具箱（内置 Antigravity 更新日志抓取与翻译）、8 渠道长任务手机推送（Server酱 / Bark / ntfy / 飞书 / 钉钉 / 企微 / Telegram / Webhook） |
-| 挂件与技能 | 19 状态像素小螃蟹 Clawd、Gemini 娘加载动效，以及 `studio-setup` / `studio-doctor` / `studio-notify` / `studio-translation-protect` 4 项对话向导技能 |
+| 动效与技能 | Gemini 娘加载动效、丝滑打字光标、首页字符波纹海，以及 `studio-setup` / `studio-doctor` / `studio-notify` / `studio-translation-protect` 4 项对话向导技能 |
 
 ### 工作方式与边界
 
@@ -123,6 +123,35 @@ curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/
 
 自动下载并校验 `SHA256SUMS.txt`、无损保留 `plugin_data` 个人配置并启用插件；支持 `--status`、`--uninstall` 与 `--zip <本地包>`。
 
+### 启动参数说明（必须：`--remote-debugging-port=0`）
+
+- **原因**：Antigravity `2.33.0+` 默认关闭本地 CDP 调试端口。如果启动时未带 `--remote-debugging-port=0`，右侧 Claude Studio 面板右上角会显示黄色 `● 等待调试端口`，所有界面样式、汉化与自定义图标都无法注入。
+- **Linux（官方 `.deb` 安装，推荐）**：将系统启动器复制到当前用户目录并追加参数（`~/.local/share/applications/` 优先级高于 `/usr/share/applications/`，后续覆盖升级 `.deb` 不会被冲掉）：
+
+  ```bash
+  mkdir -p ~/.local/share/applications
+  sed 's|^Exec=\(/opt/Antigravity/antigravity-app\)|Exec=\1 --remote-debugging-port=0|' \
+    /usr/share/applications/antigravity-app.desktop \
+    > ~/.local/share/applications/antigravity-app.desktop
+  chmod +x ~/.local/share/applications/antigravity-app.desktop
+  update-desktop-database ~/.local/share/applications 2>/dev/null || true
+  ```
+
+- **Linux（`.tar.gz` 解压 / 命令行启动）**：
+
+  ```bash
+  /path/to/Antigravity-x64/antigravity-app --remote-debugging-port=0
+  ```
+
+- **macOS**：
+
+  ```bash
+  open -a "Antigravity" --args --remote-debugging-port=0
+  ```
+
+- **Windows**：使用 Windows 一键安装器会自动配置快捷方式；若手动安装，右键 Antigravity 桌面/开始菜单快捷方式 →「属性」→ 在「目标」末尾追加 `--remote-debugging-port=0`。
+- **生效验证**：配置完成后**完全退出并重新打开 Antigravity**，在右侧 Claude Studio 面板右上角看到绿色 **`● CDP :<端口>`** 即说明注入成功。
+
 ### 升级与旧版迁移
 
 日常更新可直接点击右侧控制室顶栏的 **「升级」** 原地更新，个人配置、推送凭据与自定义脚本均会完整保留。如从旧版 `v2.1` / `v2.2` / `agy-claude-style` 迁移、离线安装或由 AI 助手代为升级，请查看 [升级、旧版迁移与手动安装](docs/upgrade-and-migration.md)（含旧版 Windows 守护排查与手动 Git 克隆 / CLI 模式）。
@@ -157,12 +186,12 @@ curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/
 
 如果看不到可展开的思考摘要，可在 Antigravity 的**设置 → 外观 → 对话**中选择**详细**（Detailed）。使用本地模型时，在 Studio 的思考翻译设置中选择「OpenAI 兼容」，填入端点和模型名称；服务不需要认证时，API Key 留空即可。
 
-全部配置键、本地数据隔离规则与小螃蟹 Clawd 互动表见 [配置参考](docs/configuration.md)。
+全部配置键与本地数据隔离规则见 [配置参考](docs/configuration.md)。
 
 ## 文档
 
 - [界面截图画廊](docs/showcase.md)
-- [配置参考与 Clawd 互动](docs/configuration.md)
+- [配置参考](docs/configuration.md)
 - [升级、旧版迁移与手动安装](docs/upgrade-and-migration.md)
 - [常见问题与代理排障](docs/troubleshooting.md)
 - [系统架构与模块路牌](docs/ARCHITECTURE.md)

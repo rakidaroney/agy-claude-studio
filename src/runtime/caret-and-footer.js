@@ -326,16 +326,7 @@
     }
   }
 
-  // ── Composer Footer Widgets (Placeholder, Effort Tag, Inline Stats, Ring, Crab Clearance) ──
-  function setCrabClearanceAttr(el, attrName, active) {
-    if (!el) return;
-    if (active) {
-      if (el.getAttribute(attrName) !== '1') el.setAttribute(attrName, '1');
-    } else if (el.hasAttribute(attrName)) {
-      el.removeAttribute(attrName);
-    }
-  }
-
+  // ── Composer Footer Widgets (Placeholder, Effort Tag, Inline Stats, Ring) ──
   function isClaudeQuotaSlimStyleEnabled() {
     if (runtime.destroyed) return false;
     const html = document.documentElement;
@@ -343,120 +334,6 @@
     if (runtime.cfg.composerRestyle === false && getEffectivePalette() === 'host') return false;
     return true;
   }
-
-  function clearCardCrabLift(card) {
-    if (!card) return;
-    const hadAttr = Boolean(card.hasAttribute?.('data-ag-cs-crab-lifted'));
-    if (hadAttr) {
-      card.removeAttribute('data-ag-cs-crab-lifted');
-    }
-    const curLift =
-      typeof card.style?.getPropertyValue === 'function'
-        ? card.style.getPropertyValue('--ag-cs-crab-lift')
-        : card.style?.['--ag-cs-crab-lift'];
-    if (hadAttr || curLift) {
-      card.style?.removeProperty?.('--ag-cs-crab-lift');
-    }
-  }
-
-  function syncCrabClearance(card, inputBox, active) {
-    if (!inputBox) {
-      clearCardCrabLift(card);
-      return;
-    }
-    const composerShell =
-      card.closest('#antigravity\\.agentSidePanelInputBox') ||
-      (card.parentElement === inputBox ? card : card.parentElement);
-    let hasLowerClearance = false;
-    const slimStyleActive = isClaudeQuotaSlimStyleEnabled();
-    const hasQuotaSlimActive =
-      slimStyleActive && inputBox.getAttribute?.('data-ag-cs-quota-slim-active') === '1';
-    const crabVisible = Boolean(active) && !hasQuotaSlimActive;
-
-    // 0a. Active running-items-panel directly above composer card inside composerShell
-    if (composerShell && composerShell !== card) {
-      for (const ch of Array.from(composerShell.children)) {
-        if (ch === card) break;
-        const panel =
-          ch.getAttribute?.('data-testid') === 'running-items-panel'
-            ? ch
-            : ch.querySelector?.('[data-testid="running-items-panel"]');
-        const isActivePanel = Boolean(panel && String(panel.className || '').includes('grid-rows-[1fr]'));
-        const shouldClear = crabVisible && isActivePanel && !hasLowerClearance;
-        setCrabClearanceAttr(ch, 'data-ag-cs-queued', shouldClear);
-        if (shouldClear) hasLowerClearance = true;
-      }
-    }
-
-    // 0b. Queued-Message ("待发消息 / 排队中的消息") & floating banners inside [data-testid="agent-input-box"]
-    const ibChildren = Array.from(inputBox.children);
-    const shellIdx = ibChildren.indexOf(composerShell);
-    const beforeShell = shellIdx >= 0 ? ibChildren.slice(0, shellIdx) : ibChildren;
-    for (let i = beforeShell.length - 1; i >= 0; i--) {
-      const ch = beforeShell[i];
-      if (ch === card) continue;
-      if (ch.classList && (ch.classList.contains('ag-cs-hud-top-bar') || ch.classList.contains('ag-cs-hud-bottom-bar'))) {
-        continue;
-      }
-      const isQuotaSlot = slimStyleActive && ch.getAttribute?.('data-ag-cs-quota-slot') === '1';
-      if (isQuotaSlot) {
-        // Slim Claude quota banner sits flush above composer; crab/top-HUD/rim are hidden via CSS while it is shown.
-        setCrabClearanceAttr(ch, 'data-ag-cs-queued', false);
-        continue;
-      }
-      const hasQueued = ch.childElementCount > 0 || (ch.textContent || '').trim().length > 0;
-      const shouldClear = crabVisible && hasQueued && !hasLowerClearance;
-      setCrabClearanceAttr(ch, 'data-ag-cs-queued', shouldClear);
-      if (shouldClear) hasLowerClearance = true;
-    }
-
-    clearCardCrabLift(card);
-
-    // 0c. Takeover Q&A / Permission Card & Side-Question Panel rendered above agent-input-box
-    const inputSlot =
-      inputBox.parentElement &&
-      inputBox.parentElement.classList &&
-      inputBox.parentElement.classList.contains('contents')
-        ? inputBox.parentElement
-        : inputBox;
-    const hostWrap = inputSlot.parentElement;
-    if (hostWrap) {
-      const siblings = Array.from(hostWrap.children);
-      const slotIdx = siblings.indexOf(inputSlot);
-      for (let i = slotIdx - 1; i >= 0; i--) {
-        const sib = siblings[i];
-        const isTakeoverOrSideQ =
-          sib.getAttribute?.('data-testid') === 'interaction-takeover-card' ||
-          sib.getAttribute?.('data-testid') === 'side-question-panel' ||
-          Boolean(sib.querySelector?.('[data-testid="interaction-takeover-card"], [data-testid="side-question-panel"]'));
-        if (!isTakeoverOrSideQ) {
-          if (sib.hasAttribute?.('data-ag-cs-takeover')) {
-            setCrabClearanceAttr(sib, 'data-ag-cs-takeover', false);
-          }
-          continue;
-        }
-        const shouldClear = crabVisible && !hasLowerClearance;
-        setCrabClearanceAttr(sib, 'data-ag-cs-takeover', shouldClear);
-        if (shouldClear) hasLowerClearance = true;
-      }
-    }
-
-    // 0d. Tuck crab when slash-command / mention listbox popup opens inside agent-input-box
-    const shouldTuck =
-      Boolean(crabVisible) &&
-      Boolean(
-        typeof inputBox.querySelector === 'function' &&
-          inputBox.querySelector('[role="listbox"], [role="option"], [data-testid="slash-command-menu"]')
-      );
-    if (shouldTuck) {
-      if (inputBox.getAttribute?.('data-ag-cs-crab-tucked') !== '1') {
-        inputBox.setAttribute('data-ag-cs-crab-tucked', '1');
-      }
-    } else if (inputBox.hasAttribute?.('data-ag-cs-crab-tucked')) {
-      inputBox.removeAttribute('data-ag-cs-crab-tucked');
-    }
-  }
-
   const UM_CAPSULE_ID = 'ag-usage-monitor-capsule';
   const UM_SPLIT_STYLE_ID = 'ag-cs-um-split-css';
   const UM_CTX_PROXY_CLS = 'ag-cs-um-ctx-proxy';
@@ -481,7 +358,7 @@
 
   return {
     teardownSmoothCarets, syncSmoothCaret, queueSmoothCaret, isClaudeQuotaSlimStyleEnabled,
-    clearCardCrabLift, syncCrabClearance, cleanupUsageMonitorFooterSplit,
+    cleanupUsageMonitorFooterSplit,
     get caretRaf() { return caretRaf; },
     set caretRaf(value) { caretRaf = value; },
     get anySmoothCaretVisible() { return anySmoothCaretVisible; },

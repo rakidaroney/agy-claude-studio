@@ -1,90 +1,4 @@
 
-/* ── 6. Pixel Crab Mascot (Clawd on Composer Top-Right Edge) ────────────── */
-[data-ag-cs-crab-anchor="composer"] {
-  position: relative !important;
-}
-
-.ag-cs-crab {
-  position: absolute;
-  right: 6px;
-  bottom: calc(100% + var(--ag-cs-crab-lift, 0px));
-  z-index: 8;
-  width: 104px;
-  height: 72px;
-  pointer-events: none;
-  user-select: none;
-  contain: layout style;
-  transition: opacity 120ms ease, bottom 160ms ease;
-}
-[data-ag-cs-crab-lifted="1"] .ag-cs-crab {
-  z-index: 14;
-}
-.ag-cs-crab:not([data-ready]) {
-  visibility: hidden;
-}
-/* Tuck crab smoothly away when slash-command / mention popup opens directly above composer.
-   Tagged in JS by syncCrabClearance() to avoid :has([role=...]) invalidations on PDF textLayer spans. */
-[data-testid="agent-input-box"][data-ag-cs-crab-tucked="1"] .ag-cs-crab {
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-
-.ag-cs-crab-sprite {
-  position: absolute;
-  left: calc(var(--ag-cs-mascot-x, 0) * 2px);
-  top: calc(var(--ag-cs-mascot-y, 0) * 2px);
-  width: calc(var(--ag-cs-mascot-w, 0) * 2px);
-  height: calc(var(--ag-cs-mascot-h, 0) * 2px);
-  overflow: hidden;
-  contain: strict;
-}
-
-.ag-cs-crab-strip {
-  position: relative;
-  display: block;
-  width: calc(var(--ag-cs-mascot-cell-w, 0) * var(--ag-cs-mascot-columns, 8) * 2px);
-  height: calc(var(--ag-cs-mascot-strip-h, 0) * 2px);
-  background-image: var(--ag-cs-mascot-sheet, none);
-  background-repeat: no-repeat;
-  background-size: calc(var(--ag-cs-mascot-cell-w, 0) * var(--ag-cs-mascot-columns, 8) * 2px) auto;
-  image-rendering: pixelated;
-  will-change: transform;
-}
-
-.ag-cs-crab-strip::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--muted-foreground, #88929f);
-  -webkit-mask: var(--ag-cs-crab-ink, none) no-repeat 0 0 / 100% 100%;
-  mask: var(--ag-cs-crab-ink, none) no-repeat 0 0 / 100% 100%;
-  image-rendering: pixelated;
-}
-
-.ag-cs-crab-hit {
-  position: absolute;
-  left: 48px;
-  top: 40px;
-  width: 48px;
-  height: 32px;
-  pointer-events: auto;
-  touch-action: none;
-  cursor: grab;
-}
-.ag-cs-crab-hit:active {
-  cursor: grabbing;
-}
-
-/* Prevent Queued-Message ("排队中的消息 / 待发消息"), Q&A / Permission Takeover Card,
-   Side-Question Panel, and active Running-Tasks Panel from overlapping Clawd mascot.
-   Tagged in JS by syncCrabClearance() to avoid document-wide sibling :has() selectors. */
-html[data-ag-cs-style="1"] [data-ag-cs-queued="1"],
-html[data-ag-cs-style="1"] [data-ag-cs-takeover="1"] {
-  margin-bottom: 46px !important;
-  position: relative !important;
-  z-index: 12 !important;
-}
-
 /* ── 6b. Claude Semantic Working Dots (Live Conversation Status Row) ──── */
 @keyframes ag-cs-working-dots-in {
   from {
@@ -208,11 +122,6 @@ html[data-ag-cs-style][data-ag-cs-sidebar="on"] .agy-sidebar-row .agy-row-action
 html[data-ag-cs-style][data-ag-cs-sidebar="on"] [data-testid="conversation-row-sidebar"] .agy-row-actions {
   background: transparent !important;
   background-image: none !important;
-}
-
-/* Conversation bottom clearance so last turn / badges clear pixel crab cleanly */
-html[data-ag-cs-style] [data-testid="conversation-view"][data-ag-cs-convo-crab="1"] [data-testid="autoscroll-viewport"] > div.mx-auto.w-full {
-  padding-bottom: 44px !important;
 }
 
 html[data-ag-cs-style][data-ag-cs-sidebar="on"] button[data-testid="project-header"],

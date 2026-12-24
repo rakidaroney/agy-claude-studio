@@ -9,11 +9,11 @@
     formatCompactK, syncPassiveQuotaCache, resolveEffectiveRingMode, isQuotaRingMode,
     getRingTelemetryForCard, teardownCompactGuideHints, syncCompactGuideHint, ringDasharray,
     singleRingSvg, dualRingSvg, renderContextPopoverContent, positionPopoverAboveAnchor,
-    openContextPopover, fetchActiveConvo, syncCrab, resolveDotsScope, resolveScopeLocalCascadeId,
+    openContextPopover, fetchActiveConvo, resolveDotsScope, resolveScopeLocalCascadeId,
     syncWorkingDots, syncWorkingDotsForScope, getMountedWorkingDotsSlots, clearTurnBadges, syncTurnBadges,
     hasAnySurroundHudEnabled, syncSurroundHud, closeEffortPopover, getModelFiberProps,
     stripEffortBadgeSuffix, findModelEffortBadgeSpan, clearInlineEffortBadge, isModelButtonLocked, syncPeriodicTrigger,
-    syncOrchestratorSwitch, syncEffortSwitch, pruneStaleOrchTriggers, syncSmoothCaret, syncCrabClearance, cleanupUsageMonitorFooterSplit,
+    syncOrchestratorSwitch, syncEffortSwitch, pruneStaleOrchTriggers, syncSmoothCaret, cleanupUsageMonitorFooterSplit,
     syncPinRightPane, setAttrIfChanged, removeAttrIfPresent,
     findHomeRoot, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
     requestAnimationFrame, cancelAnimationFrame,
@@ -186,44 +186,6 @@
     }
   }
 
-  function syncCrabSnowLift(card, compEl, snowOverlay, isCollapsed, snowTopRelToCard) {
-    if (!card?.style) return;
-    const crabOnCard =
-      runtime.cfg.mascot === 'crab' &&
-      !isCollapsed &&
-      (card === currentPrimaryCard || card.getAttribute?.('data-ag-cs-crab-anchor') === 'composer');
-    let visibleSnow = false;
-    if (crabOnCard && snowOverlay) {
-      const inlineDisp = snowOverlay.style?.display || snowOverlay.style?.getPropertyValue?.('display') || '';
-      const computedDisp = typeof getComputedStyle === 'function' ? getComputedStyle(snowOverlay)?.display || '' : '';
-      visibleSnow = inlineDisp !== 'none' && computedDisp !== 'none';
-    }
-    if (!visibleSnow) {
-      setOrClearCssVar(card, '--ag-cs-crab-lift', '');
-      return;
-    }
-    let relTop = snowTopRelToCard;
-    if (typeof relTop !== 'number' || !Number.isFinite(relTop)) {
-      const snowRect = snowOverlay.getBoundingClientRect?.();
-      const cardRect = card.getBoundingClientRect?.();
-      if (snowRect && snowRect.height > 0 && cardRect && cardRect.height > 0) {
-        relTop = Math.round(snowRect.top - cardRect.top);
-      } else {
-        const cardTop = typeof card.offsetTop === 'number' && card.offsetTop > 0 ? card.offsetTop : 0;
-        relTop = -cardTop;
-      }
-    }
-    if (Math.abs(relTop) <= 8) {
-      const ridgeRaw = parseFloat(snowOverlay.style?.getPropertyValue?.('--snow-ridge-top') || '');
-      const ridgePx = Number.isFinite(ridgeRaw) && ridgeRaw < 0 ? Math.min(16, Math.round(-ridgeRaw)) : 8;
-      // Lift Clawd onto the snow crest so its feet stand cleanly above the ridge
-      const liftPx = Math.max(0, ridgePx - 1);
-      setOrClearCssVar(card, '--ag-cs-crab-lift', liftPx > 0 ? `${liftPx}px` : '');
-    } else {
-      setOrClearCssVar(card, '--ag-cs-crab-lift', '');
-    }
-  }
-
   // Align v2.38+ seasonal snow & frost overlays with Tier-1 input box across HUD/banner layouts
   // (adapted from 0DNANCY/agy-claude-style, Copyright (c) 2026 0DNANCY, MIT License)
   function syncSeasonalOverlays(card) {
@@ -234,13 +196,11 @@
     const isCollapsed = isCollapsedComposerPill(card, compEl);
     if (!snowOverlay && !frostOverlay) {
       restoreFrostNudge(card);
-      setOrClearCssVar(card, '--ag-cs-crab-lift', '');
       return;
     }
     if (runtime.cfg.composerRestyle === false || isCollapsed) {
       restoreFrostNudge(card);
       clearSeasonalOverlayVars(compEl, card);
-      syncCrabSnowLift(card, compEl, snowOverlay, isCollapsed, null);
       return;
     }
 
@@ -283,8 +243,6 @@
         }
       }
     }
-    syncCrabSnowLift(card, compEl, snowOverlay, false, snowTopRelToCard);
-
     if (frostOverlay) {
       if (hasLiveRects) {
         const cardPadTop = cardRect.top + (card.clientTop || 0);
@@ -658,8 +616,6 @@
     const hudSuppressed = !isUsageStatsEnabled();
 
     currentPrimaryCard = primaryCard;
-    let activeInfoForCrab = null;
-    let cascadeIdForCrab = '';
     const activeModelBtns = new Set();
     const dotsEnabled = runtime.cfg.workingDots !== false;
     const workingDotsContexts = new Map();
@@ -693,9 +649,6 @@
 
     for (const card of cards) {
       const inputBox = card.closest('[data-testid="agent-input-box"]');
-
-      // 0. Fix Queued-Message, Takeover Q&A Card, Side-Question, and Running-Tasks overlap with Clawd Mascot
-      syncCrabClearance(card, inputBox, runtime.cfg.mascot === 'crab' && card === primaryCard);
 
       // 1. Studio placeholder override via attribute + ::before
       const p = card.querySelector('div.relative.w-full p.pointer-events-none');
@@ -827,25 +780,23 @@
       const cardScope = typeof resolveDotsScope === 'function' ? resolveDotsScope(card) : null;
       const secondary = isSecondaryComposerScope(cardScope);
       const needsHud = !hudSuppressed && Boolean(footer);
-      const needsCrab = isPrimary && runtime.cfg.mascot === 'crab';
       // A secondary composer can become primary when the main view is hidden.
-      // Resolve its local ID first (only when a HUD/Clawd consumer needs it) and defer legacy
+      // Resolve its local ID first (only when a HUD consumer needs it) and defer legacy
       // resolveCascadeId fallback until genuinely required so disposed input Fibers never abort sync.
       const secondaryLocalId =
-        !isHomeCard && secondary && (needsHud || needsCrab)
+        !isHomeCard && secondary && needsHud
           ? cardScope && typeof resolveScopeLocalCascadeId === 'function'
             ? resolveScopeLocalCascadeId(cardScope, card, mainScope, mainCascadeId)
             : resolveCascadeId(inputBox, { viewScopedOnly: true })
           : '';
       const fallbackId =
-        isHomeCard || secondaryLocalId || (secondary && !needsHud && !needsCrab) || (!needsHud && !isPrimary)
+        isHomeCard || secondaryLocalId || (secondary && !needsHud) || (!needsHud && !isPrimary)
           ? ''
           : resolveCascadeId(inputBox);
       const cascadeId = secondaryLocalId || fallbackId;
       const dotsCascadeId = isHomeCard ? '' : secondary ? secondaryLocalId : cascadeId;
       const inConvo = Boolean(cascadeId || card.closest('[data-testid="conversation-view"]'));
       if (isPrimary) {
-        cascadeIdForCrab = cascadeId || '';
         const paneKey = inConvo ? cascadeId || (typeof location !== 'undefined' ? location.pathname : 'convo') : '';
         syncPinRightPane(paneKey);
       }
@@ -871,9 +822,6 @@
         if (hudSuppressed) {
           if (isPrimary) clearTurnBadges();
           if (runtime.openPopover) closeContextPopover();
-          if (isPrimary && inConvo && cascadeId) {
-            activeInfoForCrab = activeTrajCache.get(cascadeId)?.data || null;
-          }
         }
         syncSeasonalOverlays(card);
         continue;
@@ -881,7 +829,6 @@
 
       const cached = inConvo && cascadeId ? activeTrajCache.get(cascadeId)?.data || null : null;
       const baseData = cached || createEmptyConvoData(cascadeId, getKnownMaxContextForCard(card, null));
-      if (isPrimary) activeInfoForCrab = cached;
 
       const { changed: quotaChanged } = syncPassiveQuotaCache();
       commitComposerHud(card, footer, baseData, { isPrimary, turnBadgeData: cached });
@@ -901,9 +848,6 @@
           if (fresh !== cached) {
             commitComposerHud(card, footer, fresh, { isPrimary, turnBadgeData: fresh });
             syncSeasonalOverlays(card);
-            if (isPrimary && card === currentPrimaryCard) {
-              syncCrab(card, fresh, cascadeId);
-            }
             if (dotsCascadeId && sameCascadeId(dotsCascadeId, cascadeId)) {
               syncWorkingDotsForScope(cardScope || card, fresh, cascadeId);
             }
@@ -925,25 +869,7 @@
 
     pruneStaleOrchTriggers?.(activeModelBtns);
     cleanupUsageMonitorFooterSplit();
-    syncCrab(primaryCard, activeInfoForCrab, cascadeIdForCrab);
     syncWorkingDots(workingDotsContexts, { primaryScope: mainScope, primaryCascadeId: mainCascadeId });
-    // Without the HUD, only Clawd or an actually mounted status row needs fresh data.
-    if (
-      hudSuppressed &&
-      primaryCard &&
-      cascadeIdForCrab &&
-      runtime.cfg.mascot === 'crab' &&
-      !fetchedCascadeIds.has(cascadeIdForCrab)
-    ) {
-      fetchedCascadeIds.add(cascadeIdForCrab);
-      fetchActiveConvo(cascadeIdForCrab, false, primaryCard).then((fresh) => {
-        if (!runtime.destroyed && primaryCard === currentPrimaryCard && fresh &&
-            fresh !== activeInfoForCrab && isCardStillInCascade(primaryCard, cascadeIdForCrab)) {
-          syncCrab(primaryCard, fresh, cascadeIdForCrab);
-          syncWorkingDotsForScope(primaryScope || primaryCard, fresh, cascadeIdForCrab);
-        }
-      });
-    }
     if (dotsEnabled && typeof getMountedWorkingDotsSlots === 'function') {
       for (const slot of getMountedWorkingDotsSlots()) {
         if (!slot.cascadeId || fetchedCascadeIds.has(slot.cascadeId)) continue;

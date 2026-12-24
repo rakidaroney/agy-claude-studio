@@ -2171,7 +2171,7 @@
       : 0;
     const truncationReason = Number(latestCw?.truncationReason || 0);
 
-    // Detect active/running, active step metadata, or error state for mascot & status
+    // Detect active/running, active step metadata, or error state for working dots & status
     let isRunning = false;
     let isThinking = false;
     let hasError = false;

@@ -332,14 +332,6 @@
       'Enable smooth gliding caret interpolation in composer input.',
       '入力欄のテキストカーソル移動を滑らかにアニメーション化します。',
     ],
-    setMascotTitle: ['输入框像素螃蟹挂件', '輸入框像素螃蟹掛件', '輸入框像素蟹仔掛件', 'Pixel Crab Mascot', 'ピクセルカニマスコット'],
-    setMascotDesc: [
-      '在输入框右上角显示互动像素螃蟹 Clawd（自动避让排队中的待发消息）。',
-      '在輸入框右上角顯示互動像素螃蟹 Clawd（自動避讓排隊中的待發訊息）。',
-      '喺輸入框右上角顯示互動像素蟹 Clawd（會自動避開排緊隊嘅訊息）。',
-      'Show interactive Clawd pixel crab on composer.',
-      '入力欄右上にインタラクティブなカニマスコット Clawd を表示します。',
-    ],
     setRippleTitle: ['首页字符矩阵波纹', '首頁字元矩陣波紋', '首頁字元矩陣波紋', 'Home Matrix Ripple', 'ホーム文字リップル'],
     setRippleDesc: [
       '点击首页背景可触发交互式字符波纹扩散动画。',

@@ -529,11 +529,10 @@ test('usageCore activeStep & resolveWorkingDotState classify all 6 semantic stat
   assert.equal(cornerDotsCore.resolveWorkingDotState({ activeInfo: metaOverlay }), 'write');
 });
 
-test('workingDots mounts on live status row alongside Clawd, transitions smoothly, stops on idle/hidden/toggle, and cleans up completely', () => {
+test('workingDots mounts on live status row, transitions smoothly, stops on idle/hidden/toggle, and cleans up completely', () => {
   const dom = createWorkingDotsDom();
   const cfg = {
     ...cdp.DEFAULT_CONFIG,
-    mascot: 'crab',
     workingDots: true,
     usageStatsEnabled: false,
     homeLayout: 'off',
@@ -542,10 +541,9 @@ test('workingDots mounts on live status row alongside Clawd, transitions smoothl
   const injectRes = vm.runInNewContext(cdp.buildInjectExpression(cfg), dom.sandbox);
   assert.equal(injectRes.status, 'ok');
 
-  // Idle initially: zero working dots, zero rAF, Clawd still mounted on composer
+  // Idle initially: zero working dots, zero rAF
   assert.equal(dom.doc.querySelectorAll('.ag-cs-working-dots').length, 0);
   assert.equal(dom.activeRafCount(), 0);
-  assert.ok(dom.card.querySelector('.ag-cs-crab'), 'Clawd must coexist independently on composer');
 
   // 1. Mount live thinking row ("已思考 4秒")
   const thinkBtn = dom.makeEl('button', { attrs: { 'data-testid': 'thinking-collapsible-trigger' } });
@@ -562,7 +560,6 @@ test('workingDots mounts on live status row alongside Clawd, transitions smoothl
   assert.equal(dotsWrap.getAttribute('data-dot-state'), 'think');
   assert.equal(dotsWrap.querySelectorAll('ellipse').length, 4);
   assert.equal(dom.activeRafCount(), 1);
-  assert.ok(dom.card.querySelector('.ag-cs-crab'), 'Clawd must remain untouched while workingDots is active');
   assert.equal(dom.sandbox.__agClaudeStudio.getState().hasWorkingDots, true);
 
   // Advance animation frames
@@ -617,13 +614,12 @@ test('workingDots mounts on live status row alongside Clawd, transitions smoothl
   assert.equal(loadingRow.querySelector('.ag-cs-working-dots').getAttribute('data-dot-state'), 'default');
   assert.equal(dom.activeRafCount(), 1);
 
-  // 6. Toggling workingDots off unmounts cleanly while keeping Clawd active
+  // 6. Toggling workingDots off unmounts cleanly
   dom.sandbox.__agClaudeStudio.refreshConfig({ ...cfg, workingDots: false });
   dom.flushRaf(0);
   assert.equal(dom.html.getAttribute('data-ag-cs-working-dots'), 'off');
   assert.equal(dom.doc.querySelectorAll('.ag-cs-working-dots').length, 0);
   assert.equal(dom.activeRafCount(), 0);
-  assert.ok(dom.card.querySelector('.ag-cs-crab'), 'Disabling workingDots must not remove Clawd');
 
   // Re-enable before testing REMOVE_EXPRESSION full teardown
   dom.sandbox.__agClaudeStudio.refreshConfig({ ...cfg, workingDots: true });
@@ -722,7 +718,7 @@ test('config schema, dormancy, byte budget, isOwnPluginNode, and CSS gates for w
   assert.ok(chatActionsSrc.includes('.ag-cs-working-dots'), 'isOwnPluginNode must include .ag-cs-working-dots');
 });
 
-test('workingDots skips idle trajectory fetch when HUD and Clawd are off, fetches only while mounted, and Clawd alone still fetches', async () => {
+test('workingDots skips idle trajectory fetch when HUD is off and fetches only while mounted', async () => {
   const dom = createWorkingDotsDom();
   const cascadeId = '11111111-1111-1111-1111-111111111111';
   dom.convView.setAttribute('data-cascade-id', cascadeId);
@@ -766,14 +762,13 @@ test('workingDots skips idle trajectory fetch when HUD and Clawd are off, fetche
   const cfg = {
     ...cdp.DEFAULT_CONFIG,
     usageStatsEnabled: false,
-    mascot: 'off',
     workingDots: true,
     homeLayout: 'off',
   };
 
   vm.runInNewContext(cdp.buildInjectExpression(cfg), dom.sandbox);
   await flushMicrotasks();
-  assert.equal(trajCalls, 0, 'idle conversation with HUD and Clawd off must not fetch trajectory');
+  assert.equal(trajCalls, 0, 'idle conversation with HUD off must not fetch trajectory');
 
   dom.sandbox.__agClaudeStudio.refreshConfig(cfg);
   dom.flushRaf(0);
@@ -806,13 +801,6 @@ test('workingDots skips idle trajectory fetch when HUD and Clawd are off, fetche
   await flushMicrotasks();
   assert.equal(dom.doc.querySelectorAll('.ag-cs-working-dots').length, 0);
   assert.equal(trajCalls, 1, 'idle sync after row removal must not fetch trajectory');
-
-  // Clawd alone (HUD & workingDots off) still fetches fresh trajectory data
-  stepCount += 1;
-  dom.sandbox.__agClaudeStudio.refreshConfig({ ...cfg, mascot: 'crab', workingDots: false });
-  dom.flushRaf(0);
-  await flushMicrotasks();
-  assert.equal(trajCalls, 2, 'Clawd alone must continue fetching trajectory without HUD');
 
   vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox);
 });

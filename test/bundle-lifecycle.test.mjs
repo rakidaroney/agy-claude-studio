@@ -316,16 +316,9 @@ test('inject expression mounts and REMOVE_EXPRESSION cleanly tears down on simul
     assert.ok(home.querySelector('.ag-cs-home-panel'));
     assert.ok(home.querySelector('.ag-cs-ripple-host'));
     assert.ok(home.querySelector('.ag-cs-ripple-canvas'));
-    assert.ok(card.querySelector('.ag-cs-crab'));
-
-    // Queued message container before composer shell gets raised by 46px when Clawd crab is active
-    assert.equal(queuedWrap.getAttribute('data-ag-cs-queued'), '1');
-    assert.equal(queuedWrap.style.getPropertyValue('margin-bottom'), '');
 
     const injectedCss = head.querySelector('#ag-claude-studio-css')?.textContent || '';
     assert.ok(injectedCss.includes('width: 264px'));
-    assert.match(injectedCss, /html\[data-ag-cs-style="1"\] \[data-ag-cs-queued="1"\],\s*html\[data-ag-cs-style="1"\] \[data-ag-cs-takeover="1"\]\s*\{\s*margin-bottom: 46px !important/);
-    assert.ok(injectedCss.includes('z-index: 12 !important'));
     assert.ok(injectedCss.includes('[data-effort-theme="light"]'));
 
     // Smooth typing caret overlay is mounted on editor host
@@ -496,7 +489,6 @@ test('inject expression mounts and REMOVE_EXPRESSION cleanly tears down on simul
     assert.equal(home.querySelector('.ag-cs-home-panel'), null);
     assert.equal(home.querySelector('.ag-cs-ripple-host'), null);
     assert.equal(home.querySelector('.ag-cs-ripple-canvas'), null);
-    assert.equal(card.querySelector('.ag-cs-crab'), null);
     assert.equal(dialog.querySelector('#ag-cs-settings-sec'), null);
   } finally {
     for (const id of timers) clearTimeout(id);

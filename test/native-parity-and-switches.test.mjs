@@ -26,7 +26,6 @@ const ALL_OFF_CONFIG = {
   composerRestyle: false,
   stepTimelineStyle: 'off',
   workedForSummary: false,
-  mascot: 'off',
   workingDots: false,
   logoInk: 'host',
   pinRightPane: 'off',
@@ -661,10 +660,10 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '1/9 on',
     'Claude effort slider counts as active even when effortAccent is off',
   );
-  assert.equal(api.getGroupBadgeInfo('motion', ALL_OFF_CONFIG, t, false).text, '0/4 on');
+  assert.equal(api.getGroupBadgeInfo('motion', ALL_OFF_CONFIG, t, false).text, '0/3 on');
   assert.equal(
     api.getGroupBadgeInfo('motion', { ...ALL_OFF_CONFIG, homeLayout: 'off', homeRipple: true }, t, false).text,
-    '0/4 on',
+    '0/3 on',
     'homeRipple must not count when homeLayout is off',
   );
   assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/12 on');

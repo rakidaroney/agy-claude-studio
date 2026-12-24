@@ -6,7 +6,7 @@
     quotaRetryCore, setTimeout, clearTimeout, setInterval, clearInterval,
     requestAnimationFrame, getLang, uiText, sameCascadeId, normalizeCascadeId,
     resolveCascadeId, findHostReduxStore, resolveActiveConversationIdForHost,
-    isClaudeQuotaSlimStyleEnabled, clearCardCrabLift, syncCrabClearance,
+    isClaudeQuotaSlimStyleEnabled,
   } = runtime;
 
   // ── Quota Exhausted Banner Auto-Retry / Auto-Continue ──────────────────
@@ -80,28 +80,6 @@
       cur = cur.parentElement;
     }
     return cur && cur.parentElement === inputBox ? cur : null;
-  }
-
-  function refreshCrabClearanceForView(view) {
-    const scope = view && typeof view.querySelectorAll === 'function' ? view : document;
-    if (!scope || typeof scope.querySelectorAll !== 'function') return;
-    const allCards = Array.from(document.querySelectorAll('[data-testid="agent-input-box"] .surface-composer-card'));
-    let primaryCard = null;
-    for (let i = 0; i < allCards.length; i += 1) {
-      const c = allCards[i];
-      if (!c.closest?.('[data-testid="subagent-tab-conversation"]')) {
-        primaryCard = c;
-        break;
-      }
-    }
-    if (!primaryCard && allCards.length > 0) primaryCard = allCards[0];
-
-    const targetCards = Array.from(scope.querySelectorAll('[data-testid="agent-input-box"] .surface-composer-card'));
-    for (let i = 0; i < targetCards.length; i += 1) {
-      const c = targetCards[i];
-      const inputBox = c.closest?.('[data-testid="agent-input-box"]') || null;
-      syncCrabClearance(c, inputBox, runtime.cfg.mascot === 'crab' && c === primaryCard);
-    }
   }
 
   function untagQuotaSlimBanner(card) {
@@ -739,9 +717,7 @@
       }
     } catch {}
     if (entry.mode === 'continue' && prevBanner && !preserveSlim) {
-      if (untagQuotaSlimBanner(prevBanner)) {
-        refreshCrabClearanceForView(prevView);
-      }
+      untagQuotaSlimBanner(prevBanner);
     }
     stopQuotaRetryTickerIfIdle();
   }
@@ -2446,8 +2422,7 @@
     bindQuotaContinueCloseBtn(entry, hit.closeBtn);
 
     entry.chatCardMountedOnce = attachQuotaChatCardToView(view, chatCard, true);
-    const slimChanged = tagQuotaSlimBanner(hit.card, hit, view);
-    if (slimChanged) refreshCrabClearanceForView(view);
+    tagQuotaSlimBanner(hit.card, hit, view);
 
     quotaRetryEntries.set(hit.card, entry);
     updateQuotaRetryEntryLabel(entry, Date.now());
@@ -2476,9 +2451,7 @@
       if (entry.chatCard) {
         attachQuotaChatCardToView(view, entry.chatCard, false);
       }
-      if (tagQuotaSlimBanner(hit.card, hit, view)) {
-        refreshCrabClearanceForView(view);
-      }
+      tagQuotaSlimBanner(hit.card, hit, view);
       quotaRetryEntries.set(hit.card, entry);
       if (isVerifyingOrSending) {
         evaluateQuotaContinueVerification(entry, nowMs);
@@ -2611,7 +2584,6 @@
     const now = Date.now();
     const seenKeys = new Set();
     const seenSlimCards = new Set();
-    const slimChangedViews = new Set();
     const activeCid = resolveActiveConversationIdForHost('', findHostReduxStore());
     const views =
       typeof document.querySelectorAll === 'function'
@@ -2704,9 +2676,7 @@
         if (isQuotaRetryNodeHidden(hit.card)) continue;
         seenSlimCards.add(hit.card);
         if (isInactiveView) {
-          if (tagQuotaSlimBanner(hit.card, hit, view)) {
-            slimChangedViews.add(view);
-          }
+          tagQuotaSlimBanner(hit.card, hit, view);
           continue;
         }
         let existing = quotaRetryEntries.get(hit.card);
@@ -2727,9 +2697,7 @@
               existing.chatCardMountedOnce = true;
             }
           }
-          if (tagQuotaSlimBanner(hit.card, hit, view)) {
-            slimChangedViews.add(view);
-          }
+          tagQuotaSlimBanner(hit.card, hit, view);
           if (hit.resetAt > 0) {
             existing.lastParsedMs = hit.durationMs;
             existing.resetKind = hit.resetKind;
@@ -2798,8 +2766,8 @@
         entry.view?.isConnected &&
         isQuotaRetryConversationActive(entry, { allowDetachedBanner: true })
       ) {
-        if (entry.mode === 'continue' && entry.banner && !entry.banner.isConnected && untagQuotaSlimBanner(entry.banner)) {
-          slimChangedViews.add(entry.view);
+        if (entry.mode === 'continue' && entry.banner && !entry.banner.isConnected) {
+          untagQuotaSlimBanner(entry.banner);
         }
         continue;
       }
@@ -2809,17 +2777,12 @@
     }
 
     if (!isClaudeQuotaSlimStyleEnabled()) {
-      if (cleanupAllQuotaSlimBanners()) refreshCrabClearanceForView(null);
+      cleanupAllQuotaSlimBanners();
     } else {
-      for (const [slimCard, rec] of Array.from(quotaSlimTagRecords.entries())) {
+      for (const slimCard of Array.from(quotaSlimTagRecords.keys())) {
         if (!seenSlimCards.has(slimCard) || !slimCard.isConnected) {
-          if (untagQuotaSlimBanner(slimCard) && rec?.view) {
-            slimChangedViews.add(rec.view);
-          }
+          untagQuotaSlimBanner(slimCard);
         }
-      }
-      if (slimChangedViews.size > 0) {
-        for (const v of slimChangedViews) refreshCrabClearanceForView(v);
       }
     }
   }
@@ -2836,7 +2799,7 @@
       removeQuotaRetryEntry(key);
     }
     quotaRetryEntries.clear();
-    const cleanedSlim = cleanupAllQuotaSlimBanners();
+    cleanupAllQuotaSlimBanners();
     if (typeof document.querySelectorAll === 'function') {
       document.querySelectorAll('.' + QUOTA_CHAT_CARD_CLS + ', .' + QUOTA_RETRY_WRAP_CLS).forEach((el) => {
         try {
@@ -2848,12 +2811,6 @@
           el.removeAttribute('data-ag-cs-quota-typea-hidden');
         } catch {}
       });
-    }
-    if (cleanedSlim || typeof document.querySelectorAll === 'function') {
-      document.querySelectorAll('[data-ag-cs-crab-lifted]').forEach((el) => {
-        clearCardCrabLift(el);
-      });
-      if (!runtime.destroyed) refreshCrabClearanceForView(null);
     }
   }
 

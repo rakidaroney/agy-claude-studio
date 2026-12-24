@@ -216,7 +216,7 @@
     // usageStatsEnabled, compact preset/text and pinned IDs) have no independent renderer lifecycle when their parent
     // toggle is off. Schema/launcher/channel/polling settings alone likewise need no renderer hooks.
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
-      cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
+      cfg.stepTimelineStyle === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
@@ -538,8 +538,8 @@
     findHostReduxStore, resolveActiveConversationIdForHost, getSideQuestionsState,
     cancelSideQuestionRestore, openSideQuestion, fillCompactCommand,
     syncCompactPlanCards, teardownCompactPlanCards,
-    renderContextPopoverContent, positionPopoverAboveAnchor, openContextPopover, stepCrab,
-    clearCrabPress, syncCrabVisibility, unmountCrab, syncWorkingDotsVisibility, unmountWorkingDots,
+    renderContextPopoverContent, positionPopoverAboveAnchor, openContextPopover,
+    syncWorkingDotsVisibility, unmountWorkingDots,
     hasMountedWorkingDots, isWorkingDotsScopeNode, isInsideWorkingDotsHost, clearTurnBadges, hideQuotaTip,
     closeDetachedHudOverlays, closeEffortPopover, refreshOpenEffortPopover,
     positionEffortPopover, openEffortPopover, closePeriodicSelector,
@@ -640,7 +640,6 @@
   const GLASS_SEARCH_INPUT_SEL = 'input[data-testid="history-search-input"], input[data-testid="customizations-search"]';
   const taggedGlassSearchHosts = new Set();
   const taggedHomeSheets = new Set();
-  const taggedHomeCrabTips = new Set();
 
   function syncGlassSearchHosts() {
     if (cfg.glassEffect === false) {
@@ -715,7 +714,6 @@
 
   function syncHomeSheetAttr(home) {
     const nextSheets = new Set();
-    const nextCrabTips = new Set();
     const needHomeSheet = getEffectivePalette() !== 'host' || cfg.homeLayout !== 'off';
     if (needHomeSheet && home) {
       const sheet = typeof home?.closest === 'function' ? home.closest('.agy-sheet') : null;
@@ -731,26 +729,6 @@
         } else if (sheet.hasAttribute('data-ag-cs-in-home')) sheet.removeAttribute('data-ag-cs-in-home');
         taggedHomeSheets.add(sheet);
       }
-      if (cfg.homeLayout === 'studio' && home.classList?.contains?.('agy-home') && home.querySelector('.ag-cs-crab')) {
-        const homeChildren = Array.from(home.children || []);
-        for (let j = 0; j < homeChildren.length; j += 1) {
-          const wrap = homeChildren[j];
-          if (!wrap || wrap.tagName !== 'DIV' || wrap.classList?.contains?.('ag-cs-ripple-host')) continue;
-          const firstCol = wrap.firstElementChild;
-          if (!firstCol || firstCol.tagName !== 'DIV') continue;
-          const colChildren = Array.from(firstCol.children || []);
-          const hasPopulatedTips = colChildren.some(
-            (c) => c && c.tagName === 'DIV' && c.classList?.contains?.('mt-auto') && c.childElementCount > 0
-          );
-          if (hasPopulatedTips) {
-            nextCrabTips.add(firstCol);
-            if (firstCol.getAttribute?.('data-ag-cs-home-crab-tips') !== '1') {
-              firstCol.setAttribute('data-ag-cs-home-crab-tips', '1');
-            }
-            taggedHomeCrabTips.add(firstCol);
-          }
-        }
-      }
     }
     for (const sheet of Array.from(taggedHomeSheets)) {
       if (!sheet.isConnected || !nextSheets.has(sheet)) {
@@ -759,14 +737,6 @@
           sheet.removeAttribute('data-ag-cs-in-home');
         } catch {}
         taggedHomeSheets.delete(sheet);
-      }
-    }
-    for (const col of Array.from(taggedHomeCrabTips)) {
-      if (!col.isConnected || !nextCrabTips.has(col)) {
-        try {
-          col.removeAttribute('data-ag-cs-home-crab-tips');
-        } catch {}
-        taggedHomeCrabTips.delete(col);
       }
     }
   }
@@ -983,14 +953,6 @@
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
       ev.preventDefault();
       return;
-    }
-    if (runtime.crabState.root) {
-      runtime.crabState.stage.quietSince = Date.now();
-      if (runtime.crabState.stage.asleep) {
-        runtime.crabState.stage.asleep = false;
-        runtime.crabState.stage.waking = !motionReduced();
-        stepCrab();
-      }
     }
     if (runtime.anySmoothCaretVisible || (ev?.target?.closest && ev.target.closest('[data-testid="agent-input-box"]'))) {
       queueSmoothCaret(false);
@@ -1801,7 +1763,6 @@
     }
     if (typeof document.removeEventListener === 'function') {
       try {
-        document.removeEventListener('visibilitychange', syncCrabVisibility);
         document.removeEventListener('visibilitychange', syncWorkingDotsVisibility);
       } catch {}
     }
@@ -1871,7 +1832,6 @@
     syncAllStudioIframesHostFocus(true);
   }
   function onWindowBlur() {
-    clearCrabPress();
     if (hostFocusSyncTimer) clearTimeout(hostFocusSyncTimer);
     // Moving focus from the host editor into the embedded Studio iframe also fires
     // parent window blur while document.hasFocus() remains true for the OS window.
@@ -1940,7 +1900,6 @@
       window.addEventListener('message', onWindowHostThemeMessage);
     }
     if (typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', syncCrabVisibility);
       document.addEventListener('visibilitychange', syncWorkingDotsVisibility);
     }
 
@@ -2074,7 +2033,6 @@
         usageRecordsCount: usageRecords.size,
         hasPanel: Boolean(runtime.panelEl && runtime.panelEl.isConnected),
         hasRipple: Boolean(runtime.rippleMount && runtime.rippleMount.canvas.isConnected),
-        hasCrab: Boolean(runtime.crabState.root && runtime.crabState.root.isConnected),
         hasWorkingDots: hasMountedWorkingDots(),
         hasPinnedDock: Boolean(pinnedDock.el && pinnedDock.el.isConnected),
         pinnedDockCollapsed: Boolean(pinnedDock.collapsed),
@@ -2159,7 +2117,6 @@
       unmountRipple,
       unmountPanelSeat,
       () => runtime.teardownUsageCacheBridge?.(),
-      unmountCrab,
       unmountWorkingDots,
       () => cleanupUsageMonitorFooterSplit(true),
       cleanupLegacyAuroraArtifacts,

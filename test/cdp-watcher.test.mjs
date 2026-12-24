@@ -2234,7 +2234,6 @@ test('hot-upgrade with stale ui-runtime.js require.cache preserves schema-3 user
       composerRestyle: true,
       stepTimelineStyle: 'off',
       workedForSummary: false,
-      mascot: 'off',
       logoInk: 'host',
       pinRightPane: 'off',
       usageStatsEnabled: false,
@@ -2268,7 +2267,6 @@ test('hot-upgrade with stale ui-runtime.js require.cache preserves schema-3 user
     assert.equal(readCustom.homeLayout, 'off');
     assert.equal(readCustom.glassEffect, false);
     assert.equal(readCustom.sidebarGlassOpacity, 72);
-    assert.equal(readCustom.mascot, 'off');
     assert.equal(readCustom.pinRightPane, 'off');
     assert.equal(readCustom.compactCustomText, 'keep-custom-compact');
     assert.deepEqual(readCustom.pinnedToolbarPlugins, ['custom-plugin/panel-a', 'custom-plugin/panel-b']);
@@ -2287,7 +2285,6 @@ test('hot-upgrade with stale ui-runtime.js require.cache preserves schema-3 user
     assert.equal(savedCustom.homeLayout, 'off');
     assert.equal(savedCustom.glassEffect, false);
     assert.equal(savedCustom.sidebarGlassOpacity, 72);
-    assert.equal(savedCustom.mascot, 'off');
     assert.equal(savedCustom.pinRightPane, 'off');
     assert.equal(savedCustom.compactCustomText, 'keep-custom-compact');
     assert.deepEqual(savedCustom.pinnedToolbarPlugins, ['custom-plugin/panel-a', 'custom-plugin/panel-b']);

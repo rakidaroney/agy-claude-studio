@@ -84,7 +84,7 @@ See [Architecture & Module Map](docs/ARCHITECTURE.md) for the complete zero-buil
 | Quota & Context | 5h / 7d dual-window concentric quota rings paired with the native context ring, passive local quota caching, and automatic backoff retry on quota exhaustion |
 | Localization | 5-language UI localization (`en` & `zh-CN` bundled; `zh-TW`, `yue`, `ja` on demand with SHA-256 verification), thought-summary translation with Google AI Studio or a custom OpenAI-compatible endpoint, and on-demand translate pills for Marketplace & Skills |
 | Tools & Alerts | Local Node / Python / Shell script runner (pre-seeded with an Antigravity changelog fetcher), plus 8-channel local mobile push alerts (ServerChan, Bark, ntfy, Feishu, DingTalk, WeCom, Telegram, Webhook) |
-| Clawd & Skills | 19-state pixel crab Clawd, Gemini-chan loader animation, and 4 built-in skills (`studio-setup`, `studio-doctor`, `studio-notify`, `studio-translation-protect`) |
+| Effects & Skills | Gemini-chan loader animation, smooth typing caret, home ASCII ripple sea, and 4 built-in skills (`studio-setup`, `studio-doctor`, `studio-notify`, `studio-translation-protect`) |
 
 ### Boundaries & behavior
 
@@ -122,6 +122,35 @@ curl -fsSL https://raw.githubusercontent.com/rakidaroney/agy-claude-studio/main/
 
 Downloads and verifies `SHA256SUMS.txt`, preserves `plugin_data` preferences, and enables the plugin automatically. Supports `--status`, `--uninstall`, and offline `--zip <path>`.
 
+### Launch Flag Requirement (`--remote-debugging-port=0`)
+
+- **Why**: Antigravity `2.33.0+` disables the local CDP debugging port by default. Without `--remote-debugging-port=0` at launch, the top-right corner of the Claude Studio panel shows a yellow `● Waiting for debug port` badge, and none of the styling, localization, or custom icons can be injected.
+- **Linux (official `.deb` install, recommended)**: Copy the system launcher to your user directory and append the flag (`~/.local/share/applications/` takes precedence over `/usr/share/applications/`, so it survives `.deb` upgrades):
+
+  ```bash
+  mkdir -p ~/.local/share/applications
+  sed 's|^Exec=\(/opt/Antigravity/antigravity-app\)|Exec=\1 --remote-debugging-port=0|' \
+    /usr/share/applications/antigravity-app.desktop \
+    > ~/.local/share/applications/antigravity-app.desktop
+  chmod +x ~/.local/share/applications/antigravity-app.desktop
+  update-desktop-database ~/.local/share/applications 2>/dev/null || true
+  ```
+
+- **Linux (`.tar.gz` archive / CLI launch)**:
+
+  ```bash
+  /path/to/Antigravity-x64/antigravity-app --remote-debugging-port=0
+  ```
+
+- **macOS**:
+
+  ```bash
+  open -a "Antigravity" --args --remote-debugging-port=0
+  ```
+
+- **Windows**: The Windows 1-click installer configures the shortcut automatically. For manual installs, right-click the Antigravity desktop / Start menu shortcut → **Properties** → append `--remote-debugging-port=0` to the end of **Target**.
+- **Verify it works**: After configuring, **fully quit and relaunch Antigravity**. Seeing a green **`● CDP :<port>`** in the top-right corner of the Claude Studio panel confirms injection succeeded.
+
 ### Upgrading & Legacy Migration
 
 For routine updates, click **Upgrade** in the Claude Studio sidecar header — personal preferences, push credentials, and custom scripts are preserved automatically. For migrations from `v2.1` / `v2.2` / `agy-claude-style`, offline ZIP installs, manual Git clones, or AI-assisted upgrades, see [Upgrade, Migration & Manual Install](docs/upgrade-and-migration.md).
@@ -156,12 +185,12 @@ In Antigravity chat, type `@Claude Studio` (`@[plugin:agy-claude-studio]`) and d
 
 If you don’t see expandable thought summaries, choose **Detailed** in Antigravity’s **Settings → Appearance → Conversation**. To use a local model, choose **OpenAI-compatible** in Studio’s thought translation settings and enter the endpoint and model name. Leave the key blank if your service doesn’t require one.
 
-The full list of configuration keys, local data isolation details, and Clawd interactions are documented in [Configuration Reference](docs/configuration.md).
+The full list of configuration keys and local data isolation details are documented in [Configuration Reference](docs/configuration.md).
 
 ## Documentation
 
 - [Visual Showcase](docs/showcase.md)
-- [Configuration Reference & Clawd Interactions](docs/configuration.md)
+- [Configuration Reference](docs/configuration.md)
 - [Upgrade, Migration & Manual Install](docs/upgrade-and-migration.md)
 - [Troubleshooting & FAQ](docs/troubleshooting.md)
 - [Architecture & Module Map](docs/ARCHITECTURE.md)

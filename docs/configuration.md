@@ -100,7 +100,6 @@ Each run sends a short conversation digest and title instructions to Hydrogen (`
 | `windowUnreadBadge` | `boolean` | `false` | 标题栏显示后台完成数，聚焦即清除 / Title count for chats completed in the background |
 | `quotaAutoRetry` | `boolean` | `true` | 配额耗尽自动重试（支持退避重试与 Claude 风格限额卡片） / Quota exhaustion auto-retry & unified card |
 | `smoothCaret` | `boolean` | `true` | 中文输入法友好的丝滑打字光标 / CJK-friendly smooth typing caret |
-| `mascot` | `'crab'` \| `'off'` | `'crab'` | 像素小螃蟹 Clawd 桌面挂件 / Pixel Clawd mascot |
 | `workingDots` | `boolean` | `true` | 对话运行状态行显示 Claude 六态语义圆点动画 / Claude 6-state semantic dot animation on live conversation status rows |
 
 ### 3. 侧栏、顶栏与用量配额 / Dock, Titlebar & Usage HUD
@@ -154,21 +153,9 @@ Selecting or saving a provider doesn’t test it. **Test** sends a fixed sample 
 
 ---
 
-## 小螃蟹 Clawd 互动速览 / Clawd Interactions
-
-| 互动 / Action | 操作方式 / Trigger | 表现 / Behavior |
-| --- | --- | --- |
-| 轻戳 / Poke | 单击左侧或右侧身体 | 害羞扭头反馈（`poke-left` / `poke-right`） |
-| 挠痒 / Tickle | `450ms` 内连点 4 下 | 爆笑踢腿（`tickle`） |
-| 拎起 / Pick up | 按住鼠标左键拖拽 | 悬空挣扎，松手轻落（`drag`） |
-| 小憩 / Nap | 界面安静 60 秒以上 | 自动打盹（`sleeping`），点击或发消息伸懒腰唤醒（`waking`） |
-| 状态跟随 / Live state | AI 思考 / 输出 / 报错 / 完成 | 实时切换对应动作，并在问答卡片或排队栏弹出时主动避让 |
-
----
-
 ## Claude 语义圆点状态速览 / Claude Working Dots States
 
-可在 **设置 → 基础设置 → Claude 语义圆点**（**Settings → Basic Settings → Claude Working Dots**）开关。圆点挂载在对话流实时运行状态行左侧（与输入框右上角像素小螃蟹 `mascot` 相互独立、默认共存），通过 `seam → out → hub → in → loop` 状态机在不同动作间平滑过渡；对话空闲、窗口隐藏时零 `requestAnimationFrame` 占用，`prefers-reduced-motion` 下退化为静止姿态。参数化模型与过渡状态机改编自 `sentacraft/corner-dots`（MIT License）。
+可在 **设置 → 基础设置 → Claude 语义圆点**（**Settings → Basic Settings → Claude Working Dots**）开关。圆点挂载在对话流实时运行状态行左侧，通过 `seam → out → hub → in → loop` 状态机在不同动作间平滑过渡；对话空闲、窗口隐藏时零 `requestAnimationFrame` 占用，`prefers-reduced-motion` 下退化为静止姿态。参数化模型与过渡状态机改编自 `sentacraft/corner-dots`（MIT License）。
 
 | 状态 / State | 圆点数 / Dots | 周期 / Period | 动效形态 / Motion | 对应 Antigravity 运行步骤与状态文案 / Triggers |
 | --- | --- | --- | --- | --- |

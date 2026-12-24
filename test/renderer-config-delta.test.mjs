@@ -1191,21 +1191,21 @@ test('D31–D40: 3-way localStorage merge, NON_LOCAL_SETTINGS isolation, resilie
   {
     const dom = createMiniDomSandbox();
     try {
-      dom.run(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', mascot: 'crab' }));
+      dom.run(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', homeRipple: true }));
       // Simulate user local edit in settings.v1
       dom.storage.set('agClaudeStyle.settings.v1', JSON.stringify({ palette: 'host' }));
 
       // D31: File unchanged -> local 'host' preserved
-      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', mascot: 'crab' }, hash, EMPTY_RUNTIME));
+      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', homeRipple: true }, hash, EMPTY_RUNTIME));
       assert.equal(dom.sandbox.__agClaudeStudio.getState().cfg.palette, 'host');
 
-      // D33: Only mascot changes externally -> local palette='host' preserved
-      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', mascot: 'off' }, hash, EMPTY_RUNTIME));
+      // D33: Only homeRipple changes externally -> local palette='host' preserved
+      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'obsidian', homeRipple: false }, hash, EMPTY_RUNTIME));
       assert.equal(dom.sandbox.__agClaudeStudio.getState().cfg.palette, 'host');
-      assert.equal(dom.sandbox.__agClaudeStudio.getState().cfg.mascot, 'off');
+      assert.equal(dom.sandbox.__agClaudeStudio.getState().cfg.homeRipple, false);
 
       // D32: File changes palette from 'obsidian' back to default 'claude' (omitted in delta) -> overrides local 'host'
-      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'claude', mascot: 'off' }, hash, EMPTY_RUNTIME));
+      dom.run(cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, palette: 'claude', homeRipple: false }, hash, EMPTY_RUNTIME));
       assert.equal(dom.sandbox.__agClaudeStudio.getState().cfg.palette, 'claude');
     } finally {
       dom.cleanup();

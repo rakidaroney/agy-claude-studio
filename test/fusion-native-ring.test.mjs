@@ -62,7 +62,7 @@ function fixture(t) {
       },
     };
   };
-  const cfg = { ...cdp.DEFAULT_CONFIG, language: 'en', mascot: 'crab', ringMode: 'quota',
+  const cfg = { ...cdp.DEFAULT_CONFIG, language: 'en', ringMode: 'quota',
     usageStatsEnabled: true, inlineStats: true, compactEnhance: true, compactPreset: 'empty', nativeContextRing: 'auto' };
   const install = extra => assert.equal(vm.runInNewContext(cdp.buildInjectExpression({ ...cfg, ...extra }), env.sandbox).status, 'ok');
   const sync = (extra = {}) => env.sandbox.__agClaudeStudio.refreshConfig(extra);
@@ -83,8 +83,6 @@ test('silent refresh, manual panel and dual quota share a composer without shari
   x.footer.appendChild(stop);
   x.install();
   await until(() => x.studioRing()?.textContent.includes('80%'), 'initial quota fallback');
-  const crab = x.card.querySelector('.ag-cs-crab');
-  assert.equal(crab.getAttribute('data-animation'), 'thinking');
   assert.equal(h.ring.getAttribute(pct), '92%');
   assert.equal(h.ring.getAttribute(level), 'danger');
   x.studioRing().dispatch('click');
@@ -122,7 +120,6 @@ test('silent refresh, manual panel and dual quota share a composer without shari
   await until(() => x.sandbox.__agClaudeStudio.getState().quotaSource === 'manual', 'retained manual snapshot');
   assert.equal(x.studioRing().getAttribute('data-ring-dual'), '1');
   assert.equal(h.ring.getAttribute(pct), '92%', 'context must not be replaced by quota');
-  assert.equal(crab.getAttribute('data-animation'), 'thinking');
   assert.equal(h.panel.querySelector(action), compact);
   assert.equal(h.inserts, 1);
   assert.equal(h.toggles, 3, 'a late result does not dismiss a manually reopened panel');
@@ -194,47 +191,6 @@ test('removal mid-refresh releases quiet ownership; a late host result cannot re
   h.trigger.click();
   assert.deepEqual(h.panel.children, [h.official]);
   h.intact();
-});
-
-test('a late quota-HUD trajectory cannot reclaim the mascot from the new primary composer', async t => {
-  const x = fixture(t);
-  const old = x.card.closest('[data-testid="conversation-view"]');
-  const svc = x.card.closest('[data-testid="agent-input-box"]').__reactFiber$test.dependencies.firstContext.memoizedValue;
-  const read = svc.getCascadeTrajectory.bind(svc);
-  const cid = old.getAttribute('data-cascade-id');
-  let release, started = false;
-  const hold = new Promise(r => { release = r; });
-  svc.getCascadeTrajectory = async req => {
-    if (req.cascadeId === cid) { started = true; await hold; }
-    return read(req);
-  };
-  const a = x.host(x.footer, 'old-panel');
-  x.footer.appendChild(x.make('button', { 'data-testid': 'input-cancel-button' }));
-  x.install();
-  await until(() => started, 'first card has an in-flight trajectory');
-  const crab = x.card.querySelector('.ag-cs-crab');
-  assert.equal(crab.getAttribute('data-animation'), 'thinking');
-  const shell = x.make('div', { 'data-testid': 'subagent-tab-conversation' });
-  x.body.appendChild(shell).appendChild(old); // keep old card connected, in its original cascade
-  const view = x.make('div', { 'data-testid': 'conversation-view', 'data-cascade-id': '88888888-8888-4888-8888-888888888888' });
-  const card = x.make('div', { class: 'surface-composer-card' });
-  const footer = x.make('div', { class: 'agy-composer-footer' });
-  x.body.appendChild(view).appendChild(x.make('div', { 'data-testid': 'agent-input-box' })).appendChild(card).appendChild(footer);
-  const b = x.host(footer, 'new-panel');
-  x.sync();
-  assert.equal(card.querySelector('.ag-cs-crab'), crab);
-  assert.equal(crab.getAttribute('data-animation'), 'idle');
-  b.trigger.click();
-  x.sync();
-  assert.ok(b.panel.querySelector(action));
-  release();
-  await until(() => x.card._agCsLastData?.turns > 0, 'old result actually reached its quota HUD');
-  assert.equal(x.card.querySelector('.ag-cs-crab'), null, 'old result must not move the mascot back');
-  assert.equal(card.querySelector('.ag-cs-crab'), crab);
-  assert.equal(crab.getAttribute('data-animation'), 'idle');
-  assert.equal(a.toggles, 0);
-  assert.equal(b.toggles, 1);
-  a.intact(); b.intact();
 });
 
 test('an outer composer cannot refresh or fill /compact through a nested input box', async t => {

@@ -935,7 +935,7 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
   assert.ok(!byId.appearance.includes('stepTimelineStyle'), 'stepTimelineStyle must be in efficiency reading clarity');
   assert.ok(!byId.appearance.includes('sidebarCompact'), 'sidebarCompact must be in basics');
   assert.ok(!byId.efficiency.includes('composerRestyle'), 'composerRestyle must no longer be in efficiency');
-  for (const k of ['mascot', 'smoothCaret', 'homeRipple', 'geminiLoader']) {
+  for (const k of ['smoothCaret', 'homeRipple', 'geminiLoader']) {
     assert.ok(byId.motion.includes(k), `${k} must be in motion`);
     assert.ok(!byId.appearance.includes(k), `${k} must no longer be in appearance`);
     assert.ok(!byId.efficiency.includes(k), `${k} must no longer be in efficiency`);

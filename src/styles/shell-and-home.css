@@ -125,12 +125,6 @@ html[data-ag-cs-style][data-ag-cs-home="studio"] .agy-home > div:not(.ag-cs-ripp
   gap: 10px !important;
 }
 
-/* Reserve bottom clearance when populated Announcements/tips coexist with pixel crab
-   Tagged in JS by syncHomeSheetAttr() to avoid universal :has(> div.mt-auto > *) invalidations. */
-html[data-ag-cs-style][data-ag-cs-home="studio"] .agy-home > div:not(.ag-cs-ripple-host) > div[data-ag-cs-home-crab-tips="1"] {
-  padding-bottom: 36px !important;
-}
-
 /* Remove the huge native center-pushing spacer in studio mode */
 html[data-ag-cs-style][data-ag-cs-home="studio"] .agy-home > div:not(.ag-cs-ripple-host) > div:first-child > div[style*="flex-basis"] {
   display: none !important;

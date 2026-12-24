@@ -163,9 +163,7 @@
         }
         void saveOne(
           key,
-          key === 'mascot'
-            ? (cb.checked ? 'crab' : 'off')
-            : key === 'pinRightPane'
+          key === 'pinRightPane'
             ? (cb.checked ? 'studio' : 'off')
             : key === 'nativeContextRing'
             ? (cb.checked ? 'auto' : 'hide')
@@ -185,7 +183,6 @@
         key === 'conversationFork' || key === 'quotaAutoRetry' || key === 'compactEnhance' ||
         key === 'geminiLoader' || key === 'workingDots' || key === 'turnBadges' || key === 'hudTopBarQuota' || key === 'smartRenameMenu' || key === 'subagentCards'
       ) return cfg[key] !== false;
-      if (key === 'mascot') return cfg[key] === 'crab';
       if (key === 'pinRightPane') return getEffectivePinRightPane(cfg) === 'studio';
       if (key === 'nativeContextRing') return cfg[key] !== 'hide' && cfg[key] !== false;
       if (key === 'usageStatsEnabled') return statsOn;

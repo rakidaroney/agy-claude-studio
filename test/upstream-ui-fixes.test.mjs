@@ -687,47 +687,9 @@ test('P1-5b: Orchestrator planner resolution passes host preference hint and doe
   );
 });
 
-test('P1-6: Clawd mascot & effort sliders clean up drag state on lostpointercapture, buttons===0, and blur', () => {
-  assert.match(UI_RUNTIME_JS, /hit\.addEventListener\('lostpointercapture'/);
+test('P1-6: effort sliders clean up drag state on lostpointercapture', () => {
   assert.match(UI_RUNTIME_JS, /track\.addEventListener\('lostpointercapture',\s*finishPointer\)/);
   assert.match(UI_RUNTIME_JS, /track\.addEventListener\('lostpointercapture',\s*finishDrag\)/);
-
-  const dom = createDomSandbox();
-  vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, mascot: 'crab' }), dom.sandbox);
-
-  const card = dom.document.createElement('div');
-  card.className = 'surface-composer-card';
-  const inputBox = dom.document.createElement('div');
-  inputBox.setAttribute('data-testid', 'agent-input-box');
-  inputBox.appendChild(card);
-  dom.body.appendChild(inputBox);
-
-  dom.window.__agClaudeStudio.refreshConfig({ mascot: 'crab' });
-  const hit = dom.document.querySelector('.ag-cs-crab-hit');
-  assert.ok(hit, 'expected Clawd hit area');
-
-  // Drag > 4px then lose pointer capture without pointerup
-  let releaseCalls = 0;
-  hit.releasePointerCapture = () => {
-    releaseCalls += 1;
-  };
-  hit.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 7, clientX: 10, clientY: 10 });
-  hit.dispatchEvent({ type: 'pointermove', pointerId: 7, buttons: 1, clientX: 30, clientY: 10 });
-  hit.dispatchEvent({ type: 'lostpointercapture', pointerId: 7 });
-  assert.equal(releaseCalls, 1, 'lostpointercapture clears press and releases capture');
-
-  // Releasing primary button (buttons === 0) during pointermove also clears press
-  hit.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 8, clientX: 10, clientY: 10 });
-  hit.dispatchEvent({ type: 'pointermove', pointerId: 8, buttons: 0, clientX: 25, clientY: 10 });
-  assert.equal(releaseCalls, 2, 'pointermove with buttons===0 ends press');
-
-  // Release via window blur after another drag
-  hit.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 9, clientX: 10, clientY: 10 });
-  hit.dispatchEvent({ type: 'pointermove', pointerId: 9, buttons: 1, clientX: 25, clientY: 10 });
-  dom.window.dispatchEvent({ type: 'blur' });
-  assert.equal(releaseCalls, 3, 'window blur clears active crab press');
-
-  dom.window.__agClaudeStudio.destroy();
 });
 
 test('P1-7: Windows titleBarOverlay syncs colors without height, updates on focus/resize/scrim, and restores on destroy', () => {
@@ -1029,7 +991,7 @@ test('Titlebar inset-shell sampling, oklab/srgb scrim parsing, and media-modal /
   dom.window.__agClaudeStudio.destroy();
 });
 
-test('Home cold start and observer-only active/Home transitions rebind sheet, HUD, caret and mascot', () => {
+test('Home cold start and observer-only active/Home transitions rebind sheet, HUD, and caret', () => {
   let observeMutations, observerOptions, stopped = false;
   const dom = createDomSandbox({ MutationObserver: class {
     constructor(callback) { this.callback = callback; }
@@ -1061,7 +1023,7 @@ test('Home cold start and observer-only active/Home transitions rebind sheet, HU
   add(add(card), 'div', { contenteditable: 'true' });
   const footer = add(card, 'div', { 'data-testid': 'input-box-bottom-toolbar' });
   const res = vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en',
-    homeLayout: 'studio', homeRipple: true, usageStatsEnabled: true, inlineStats: true, mascot: 'crab',
+    homeLayout: 'studio', homeRipple: true, usageStatsEnabled: true, inlineStats: true,
   }), dom.sandbox);
   assert.equal(res.status, 'ok');
   const notify = (record) => {
@@ -1072,7 +1034,6 @@ test('Home cold start and observer-only active/Home transitions rebind sheet, HU
   };
   assert.equal(card._agCsLastData.cascadeId, '', 'Home ignores stale scoped and URL IDs');
   assert.ok(footer.querySelector('.ag-cs-inline-stats'), 'known native Home toolbar can seat widgets');
-  assert.ok(card.querySelector('.ag-cs-crab'));
   assert.ok(card.querySelector('.ag-cs-smooth-caret'));
   assert.equal(home.title.textContent, "What's up next?");
   assert.equal(home.sheet.getAttribute('data-ag-cs-in-home'), '1');
@@ -1100,13 +1061,12 @@ test('Home cold start and observer-only active/Home transitions rebind sheet, HU
   assert.equal(next.sheet.querySelectorAll('.ag-cs-home-panel-seat').length, 1);
   assert.equal(next.sheet.querySelectorAll('.ag-cs-ripple-host').length, 1);
   assert.equal(home.sheet.querySelector('.ag-cs-ripple-host'), null);
-  assert.equal(card.querySelectorAll('.ag-cs-crab').length, 1);
 
   dom.window.__agClaudeStudio.destroy();
   assert.equal(stopped, true);
   assert.equal(next.title.textContent, 'Original');
   assert.equal(next.sheet.hasAttribute('data-ag-cs-in-home'), false);
-  for (const sel of ['.ag-cs-home-panel-seat', '.ag-cs-ripple-host', '.ag-cs-inline-stats', '.ag-cs-smooth-caret', '.ag-cs-crab']) {
+  for (const sel of ['.ag-cs-home-panel-seat', '.ag-cs-ripple-host', '.ag-cs-inline-stats', '.ag-cs-smooth-caret']) {
     assert.equal(dom.document.querySelector(sel), null, sel);
   }
 });

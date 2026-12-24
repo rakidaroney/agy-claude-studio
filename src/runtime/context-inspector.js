@@ -1059,7 +1059,7 @@
     const changed = !entry.data || sigChanged || Boolean(entry.dirty);
 
     if (entry.promise) {
-      // Promote an in-flight dot-only fetch if HUD/Clawd also needs it.
+      // Promote an in-flight dot-only fetch if HUD also needs it.
       if (!dotOnly && entry.dotOnly) entry.dotOnly = false;
       // Only queue a follow-up refetch if inputs actually changed from the in-flight request (never just because entry.data is still null).
       if (entry.inFlightSig !== reqSig) {
@@ -1103,7 +1103,7 @@
       fetchMs >= 200 ? Math.min(20000, Math.max(2500, Math.round(fetchMs * 6))) : 0;
     if (!force && entry.data && entry.lastFetchMs >= 200) {
       const baseCooldownMs = computeHeavyCooldownMs(entry.lastFetchMs);
-      // Allow running start/stop transitions to refresh after a short floor so HUD/mascot stay responsive.
+      // Allow running start/stop transitions to refresh after a short floor so HUD stays responsive.
       const effectiveCooldownMs = runningChanged ? Math.min(baseCooldownMs, 1200) : baseCooldownMs;
       const sinceLastFetch = now - (entry.lastFetchAt || entry.lastAt);
       if (sinceLastFetch < effectiveCooldownMs) {

@@ -257,7 +257,7 @@ test('i18n-core skips PDF subtree mutations before enumerating addedNodes and na
   }
 });
 
-test('style.css eliminates document-wide expensive :has() rules, universal * scrollbar, aux-pane-split :has(), isolates crab animation, and preserves PDF viewport hidden scrollbar', () => {
+test('style.css eliminates document-wide expensive :has() rules, universal * scrollbar, aux-pane-split :has(), and preserves PDF viewport hidden scrollbar', () => {
   const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.equal(/html\[data-ag-cs-style\]\[data-ag-cs-gemini-loader="on"\]\s*:has\(/.test(css), false, 'no universal *:has() for gemini loader');
   assert.equal(/html\[data-ag-cs-style\]:has\(\[data-testid="conversation-view"\] \.ag-cs-crab\)/.test(css), false, 'no root html:has(... .ag-cs-crab)');
@@ -276,8 +276,6 @@ test('style.css eliminates document-wide expensive :has() rules, universal * scr
   assert.ok(css.includes('html[data-ag-cs-style]:not([data-ag-cs-palette="host"]) .agy-sheet[data-ag-cs-home-sheet="1"]'), 'scopes home sheet styling strictly to the sheet hosting .agy-home');
   assert.ok(css.includes('html[data-ag-cs-style]:not([data-ag-cs-palette="host"]) .pdf-viewport,'), 'preserves .pdf-viewport scrollbar-width: none');
   assert.ok(css.includes('html[data-ag-cs-style]:not([data-ag-cs-palette="host"]) .pdf-viewport::-webkit-scrollbar,'), 'preserves .pdf-viewport hidden webkit scrollbar');
-  assert.match(css, /\.ag-cs-crab-sprite\s*\{[^}]*contain:\s*strict;/);
-  assert.match(css, /\.ag-cs-crab-strip\s*\{[^}]*will-change:\s*transform;/);
 });
 
 test('ui-runtime runtime behavior: glass-search & home-sheet diff cleanup, reused SVG loader mutation, hidden draft text exclusion, and heavy cooldown respecting cloud onDidChange', async () => {
@@ -756,8 +754,6 @@ test('PDF.js hiddenCanvasElement measureText guard detaches off-screen canvas an
     false,
     'must not use :has([role="listbox"]) which invalidates on PDF textLayer role="presentation" spans'
   );
-  assert.ok(styleSrc.includes('[data-ag-cs-home-crab-tips="1"]'), 'home crab tips uses JS tag');
-  assert.ok(styleSrc.includes('[data-ag-cs-crab-tucked="1"]'), 'crab tuck uses JS tag');
 
   // 2. Sidecar idle CPU & CDP contention guards.
   assert.ok(sidecarMainSrc.includes('SIDE_QUESTIONS_CACHE_TTL_MS'), 'queryHostSideQuestions uses TTL cache');
