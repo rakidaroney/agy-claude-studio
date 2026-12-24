@@ -1868,6 +1868,19 @@
     return /^data:image\/(?:svg\+xml|png|webp|jpeg|jpg|gif|x-icon);/i.test(s) || /^https?:\/\//i.test(s);
   }
 
+  function getCustomSidecarIcon(sidecarId) {
+    if (sidecarId !== RIGHT_PANE_TARGETS.subagents.sidecarId) return '';
+    try {
+      const uri =
+        typeof globalThis !== 'undefined' && typeof globalThis.__agCsSubagentsIconUri === 'string'
+          ? globalThis.__agCsSubagentsIconUri.trim()
+          : '';
+      return uri && isSafePluginIconSrc(uri) ? uri : '';
+    } catch {
+      return '';
+    }
+  }
+
   function hydrateToolbarPluginIcons(iconMapObj) {
     try {
       const saved = JSON.parse(localStorage.getItem(TOOLBAR_PLUGIN_ICONS_KEY) || '{}');
@@ -1955,11 +1968,13 @@
 
   function rememberToolbarPluginIcon(sidecarId, src) {
     const id = normalizeToolbarSidecarId(sidecarId);
-    if (!id || !isSafePluginIconSrc(src)) return;
-    const clean = src.trim();
+    if (!id) return;
+    const custom = getCustomSidecarIcon(id);
+    const nextSrc = custom || (isSafePluginIconSrc(src) ? src.trim() : '');
+    if (!nextSrc) return;
     const prev = toolbarPluginIcons.get(id);
-    if (prev !== clean) {
-      toolbarPluginIcons.set(id, clean);
+    if (prev !== nextSrc) {
+      toolbarPluginIcons.set(id, nextSrc);
       if (isToolbarPluginPinned(id)) persistToolbarPluginIconsCache();
     }
   }
@@ -2454,6 +2469,17 @@
       if (imgSrc) {
         rememberToolbarPluginIcon(sidecarId, imgSrc);
       }
+      const customIcon = getCustomSidecarIcon(sidecarId);
+      if (customIcon && img && (img.getAttribute('src') || img.src || '') !== customIcon) {
+        try {
+          if (!img.hasAttribute('data-ag-cs-orig-src')) {
+            img.setAttribute('data-ag-cs-orig-src', img.getAttribute('src') || img.src || '');
+          }
+          img.setAttribute('data-ag-cs-subagents-icon', '1');
+          img.setAttribute('data-ag-cs-menu-subagents-icon', '1');
+          img.src = customIcon;
+        } catch {}
+      }
 
       let pinBtn = Array.from(item.children || []).find((ch) => ch.classList?.contains?.('ag-cs-menu-pin-btn')) || null;
       if (!pinBtn) {
@@ -2515,7 +2541,7 @@
   }
 
   function renderToolbarPinButtonIcon(btn, sidecarId) {
-    const iconSrc = toolbarPluginIcons.get(sidecarId) || '';
+    const iconSrc = getCustomSidecarIcon(sidecarId) || toolbarPluginIcons.get(sidecarId) || '';
     const isStudio = sidecarId === RIGHT_PANE_TARGETS.studio.sidecarId;
     const prevKey = btn._agCsIconKey || '';
     const nextKey = iconSrc ? `img:${iconSrc}` : isStudio ? 'svg:studio' : 'svg:fallback';
@@ -2555,6 +2581,15 @@
     document.querySelectorAll('[data-ag-cs-has-pin]').forEach((el) => {
       try {
         el.removeAttribute('data-ag-cs-has-pin');
+      } catch {}
+    });
+    document.querySelectorAll('img[data-ag-cs-menu-subagents-icon="1"]').forEach((img) => {
+      try {
+        const orig = img.getAttribute('data-ag-cs-orig-src');
+        if (orig !== null) img.src = orig;
+        img.removeAttribute('data-ag-cs-subagents-icon');
+        img.removeAttribute('data-ag-cs-menu-subagents-icon');
+        img.removeAttribute('data-ag-cs-orig-src');
       } catch {}
     });
   }

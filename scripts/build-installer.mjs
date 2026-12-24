@@ -72,6 +72,7 @@ const PLUGIN_ASSET_FILES = [
   'assets/clawd-banner.svg',
   'assets/clawd-moods.svg',
   'assets/logo.svg',
+  'assets/subagents-icon.webp',
 ];
 
 function findCsc() {

@@ -740,6 +740,64 @@
     syncSubagentsBridge();
   }
 
+  function getCustomSubagentsIconUri() {
+    try {
+      const uri =
+        typeof globalThis !== 'undefined' && typeof globalThis.__agCsSubagentsIconUri === 'string'
+          ? globalThis.__agCsSubagentsIconUri
+          : '';
+      return /^data:image\//i.test(uri) ? uri : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function syncSubagentsTabIcon() {
+    const iconUri = getCustomSubagentsIconUri();
+    if (!iconUri) return;
+    if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return;
+    let imgs;
+    try {
+      imgs = document.querySelectorAll('button[data-tab-id="sidecar__agy-claude-studio/subagents__/"] img');
+    } catch {
+      return;
+    }
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
+      if (!img) continue;
+      try {
+        const current = img.getAttribute('src') || img.src || '';
+        if (current === iconUri) continue;
+        if (!img.hasAttribute('data-ag-cs-orig-src')) {
+          img.setAttribute('data-ag-cs-orig-src', current);
+        }
+        img.setAttribute('data-ag-cs-subagents-icon', '1');
+        img.src = iconUri;
+      } catch {}
+    }
+  }
+
+  function restoreSubagentsTabIcons() {
+    if (typeof document === 'undefined' || !document || typeof document.querySelectorAll !== 'function') return;
+    let imgs;
+    try {
+      imgs = document.querySelectorAll('img[data-ag-cs-subagents-icon="1"]');
+    } catch {
+      return;
+    }
+    for (let i = 0; i < imgs.length; i += 1) {
+      const img = imgs[i];
+      if (!img) continue;
+      try {
+        const orig = img.getAttribute('data-ag-cs-orig-src');
+        if (orig !== null) img.src = orig;
+        img.removeAttribute('data-ag-cs-subagents-icon');
+        img.removeAttribute('data-ag-cs-menu-subagents-icon');
+        img.removeAttribute('data-ag-cs-orig-src');
+      } catch {}
+    }
+  }
+
   function syncSubagentCards() {
     if (
       runtime.destroyed ||
@@ -751,6 +809,7 @@
       return;
     }
     ensureMessageListener();
+    syncSubagentsTabIcon();
     const source = collectSource();
     if (source.available) {
       lastConversationId = source.activeConversationId || '';
@@ -766,6 +825,7 @@
   function teardownSubagentCards() {
     detachMessageListener();
     detachAllIframeBridges();
+    restoreSubagentsTabIcons();
     try {
       if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
         const strays = document.querySelectorAll('[data-ag-cs-subagent-dock="1"]');

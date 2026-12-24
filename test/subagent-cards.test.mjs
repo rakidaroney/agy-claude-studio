@@ -5,6 +5,7 @@ import { matchesSelector } from './helpers/mock-dom.mjs';
 
 const require = createRequire(import.meta.url);
 const core = require('../src/subagent-cards-core.js');
+const cdp = require('../src/cdp.js');
 const createSubagentCards = require('../src/runtime/subagent-cards.js');
 
 function toolStep(name, args, extra = {}) {
@@ -2613,4 +2614,45 @@ test('buildCliAgentTimeline builds tool and response items and prefers live log 
     _outputText: longOutput,
   });
   assert.equal(truncated.items[0].outputText.length, 12000);
+});
+
+test('readSubagentsIconDataUri returns a bundled webp data URI that pinned plugin icons prefer', () => {
+  const uri = cdp.readSubagentsIconDataUri();
+  assert.match(uri, /^data:image\/webp;base64,/);
+  assert.ok(uri.length <= 16 * 1024, `icon data URI too large: ${uri.length}`);
+  assert.equal(cdp.readSubagentsIconDataUri(), uri, 'cached helper should be stable');
+
+  const pinned = cdp.readPinnedPluginIcons(['agy-claude-studio/subagents']);
+  assert.equal(pinned['agy-claude-studio/subagents'], uri);
+});
+
+test('syncSubagentCards applies the custom subagents tab icon and teardown restores the original src', (t) => {
+  const f = createRendererFixture(t);
+  const iconUri = 'data:image/webp;base64,AAAA';
+  const prevIcon = globalThis.__agCsSubagentsIconUri;
+  globalThis.__agCsSubagentsIconUri = iconUri;
+  t.after(() => {
+    if (prevIcon === undefined) delete globalThis.__agCsSubagentsIconUri;
+    else globalThis.__agCsSubagentsIconUri = prevIcon;
+  });
+
+  const tab = f.env.appendHost('button', {
+    attrs: { 'data-tab-id': 'sidecar__agy-claude-studio/subagents__/' },
+  });
+  const img = f.env.makeEl('img');
+  img.setAttribute('src', 'orig-icon.svg');
+  tab.appendChild(img);
+
+  f.setSummaries({ p1: { status: 2, annotations: { title: 'Main' } } });
+  f.api.syncSubagentCards();
+
+  assert.equal(img.src, iconUri);
+  assert.equal(img.getAttribute('data-ag-cs-subagents-icon'), '1');
+  assert.equal(img.getAttribute('data-ag-cs-orig-src'), 'orig-icon.svg');
+
+  f.api.teardownSubagentCards();
+
+  assert.equal(img.src, 'orig-icon.svg');
+  assert.equal(img.hasAttribute('data-ag-cs-subagents-icon'), false);
+  assert.equal(img.hasAttribute('data-ag-cs-orig-src'), false);
 });

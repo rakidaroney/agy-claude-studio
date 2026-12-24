@@ -2077,13 +2077,35 @@ function readPluginLogoDataUri(pluginName, { pluginRoots } = {}) {
   return '';
 }
 
+let subagentsIconDataUriCache = null;
+
+function readSubagentsIconDataUri() {
+  if (subagentsIconDataUriCache !== null) return subagentsIconDataUriCache;
+  try {
+    const iconPath = path.join(__dirname, '..', 'assets', 'subagents-icon.webp');
+    const st = fs.statSync(iconPath);
+    if (st.isFile() && st.size > 0 && st.size <= 64 * 1024) {
+      const buf = fs.readFileSync(iconPath);
+      subagentsIconDataUriCache = `data:image/webp;base64,${buf.toString('base64')}`;
+    } else {
+      subagentsIconDataUriCache = '';
+    }
+  } catch {
+    subagentsIconDataUriCache = '';
+  }
+  return subagentsIconDataUriCache;
+}
+
 function readPinnedPluginIcons(pinnedSidecarIds, opts = {}) {
   const list = sanitizePinnedToolbarPlugins(pinnedSidecarIds);
   const out = {};
   for (const sidecarId of list) {
     const slash = sidecarId.indexOf('/');
     const pluginName = slash > 0 ? sidecarId.slice(0, slash) : sidecarId;
-    const uri = readPluginLogoDataUri(pluginName, opts);
+    const uri =
+      sidecarId === 'agy-claude-studio/subagents'
+        ? readSubagentsIconDataUri() || readPluginLogoDataUri(pluginName, opts)
+        : readPluginLogoDataUri(pluginName, opts);
     if (uri) out[sidecarId] = uri;
   }
   return out;
@@ -2293,6 +2315,7 @@ function buildInjectExpression(customConfig) {
           if (document.head) applyStyle();
           else listenUntilReady('DOMContentLoaded', applyStyle, { once: true });
         }
+        globalThis.__agCsSubagentsIconUri = ${JSON.stringify(readSubagentsIconDataUri())};
         ${bundle}
         if (typeof globalThis.__agCsUiMain === 'function') {
           const baseCfg = ${JSON.stringify(
@@ -2412,9 +2435,19 @@ const REMOVE_EXPRESSION = `(() => {
   delete globalThis.__agCsStreamStepsCore;
   delete globalThis.__agCsForkCore;
   delete globalThis.__agCsSubagentCardsCore;
+  delete globalThis.__agCsSubagentsIconUri;
   delete globalThis.__agCsI18nCore;
   delete globalThis.__agCsSidecarCore;
   delete globalThis.__agCsLocales;
+  document.querySelectorAll('img[data-ag-cs-subagents-icon="1"]').forEach((img) => {
+    try {
+      const orig = img.getAttribute('data-ag-cs-orig-src');
+      if (orig !== null) img.src = orig;
+      img.removeAttribute('data-ag-cs-subagents-icon');
+      img.removeAttribute('data-ag-cs-menu-subagents-icon');
+      img.removeAttribute('data-ag-cs-orig-src');
+    } catch {}
+  });
   delete window.__agCsOnPeriodicSyncResult;
   try { globalThis[Symbol.for('ag-cs.pdf-measure-guard')]?.(); } catch {}
   const removed = (${require('./ui-runtime.js').clearRuntimeDom})();
@@ -3737,6 +3770,7 @@ module.exports = {
   encodeConfigScriptPayload,
   sanitizePinnedToolbarPlugins,
   readPluginLogoDataUri,
+  readSubagentsIconDataUri,
   readPinnedPluginIcons,
   buildInjectExpression,
   buildConfigScriptExpression,
